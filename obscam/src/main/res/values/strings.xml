@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OBS 4K Cam</string>
+    <string name="btn_start">بدء</string>
+    <string name="btn_stop">إيقاف</string>
+    <string name="status_ready">جاهز للبث</string>
+    <string name="status_searching_obs">جاري البحث عن OBS…</string>
+    <string name="status_found_obs">تم العثور على %1$s (%2$s)</string>
+    <string name="status_obs_not_found">لم يُعثر على OBS (IP الهاتف: %1$s)</string>
+    <string name="status_connecting_to">جاري الاتصال بـ %1$s…</string>
+    <string name="status_retrying">إعادة محاولة الاتصال…</string>
+    <string name="status_failed">تعذر الاتصال: %1$s</string>
+    <string name="status_disconnected">تم قطع الاتصال</string>
+    <string name="status_auth_error">خطأ في المصادقة</string>
+    <string name="status_no_cam_perm">يرجى منح صلاحية الكاميرا</string>
+    <string name="status_encoder_error">تعذر تهيئة الترميز بهذه الدقة</string>
+    <string name="status_audio_error">تعذر تهيئة الصوت</string>
+    <string name="err_switch_cam">تعذر تبديل الكاميرا</string>
+    <string name="err_torch_unavailable">الفلاش غير متاح لهذه الكاميرا</string>
+    <string name="label_auto">تلقائي</string>
+    <string name="dimmer_hint">الوضع الليلي لتوفير البطارية وتقليل الحرارة\nاضغط مرتين لإظهار الشاشة</string>
+    <string name="settings_title">إعدادات البث (SRT)</string>
+    <string name="hint_host_ip">عنوان IP الماك (أو اضغط بحث)</string>
+    <string name="hint_port">المنفذ (9000)</string>
+    <string name="label_res">الدقة</string>
+    <string name="label_fps">الإطارات</string>
+    <string name="label_codec">الترميز</string>
+    <string name="label_bitrate">الجودة (Mbps)</string>
+    <string name="label_latency">التأخير</string>
+    <string name="label_audio">الصوت</string>
+    <string name="btn_save">حفظ</string>
+    <string name="btn_close">إغلاق</string>
+    <string name="obs_input_hint">في OBS → Media Source:\n%1$s</string>
+</resources>

@@ -1,0 +1,86 @@
+name: Build Multi-Platform (Android, iOS, macOS)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android SDK 35
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build Android APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :obscam:assembleDebug --no-daemon
+          cp obscam/build/outputs/apk/debug/obscam-debug.apk OBS-4K-Cam-Android.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-Android
+          path: OBS-4K-Cam-Android.apk
+
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project & Build Unsigned IPA
+        run: |
+          cd ios
+          xcodegen generate
+          xcodebuild \
+            -project Obs4KCam.xcodeproj \
+            -scheme Obs4KCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            build
+          mkdir -p ipa_stage/Payload
+          cp -R build/Build/Products/Release-iphoneos/Obs4KCam.app ipa_stage/Payload/
+          cd ipa_stage
+          zip -r ../OBS-4K-Cam-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-iOS
+          path: ios/OBS-4K-Cam-iOS-unsigned.ipa
+
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build macOS Companion App
+        run: |
+          chmod +x macos/build_mac.sh
+          ./macos/build_mac.sh
+          cd macos/build
+          zip -r ../../OBS-4K-Cam-macOS.zip "OBS 4K Cam.app"
+
+      - name: Upload macOS App
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-macOS
+          path: OBS-4K-Cam-macOS.zip

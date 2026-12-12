@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+**/build/
+local.properties
+.idea/
+*.xcuserstate
+.DS_Store
+.kotlin/
+.claude/
+ios/Obs4KCam.xcodeproj/
+ios/build/
+macos/build/
+*.apk
+*.ipa

@@ -1,0 +1,44 @@
+name: Obs4KCam
+options:
+  bundleIdPrefix: com.obscam
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+packages:
+  HaishinKit:
+    url: https://github.com/shogo4405/HaishinKit.swift.git
+    exactVersion: 2.3.3
+
+targets:
+  Obs4KCam:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: OBS 4K Cam
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: "تحتاج الكاميرا لبث الفيديو بدقة 4K إلى OBS"
+        NSMicrophoneUsageDescription: "اختياري عند تفعيل بث الصوت مع الكاميرا إلى OBS"
+        NSLocalNetworkUsageDescription: "يُستخدم لاكتشاف OBS على الماك والبث المباشر عبر الهوتسبوت أو الشبكة المحلية"
+        UIApplicationSupportsIndirectInputEvents: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.obscam.srt4k
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: HaishinKit
+        product: HaishinKit
+      - package: HaishinKit
+        product: SRTHaishinKit
