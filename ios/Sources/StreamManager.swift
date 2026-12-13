@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import HaishinKit
 import SRTHaishinKit
@@ -6,56 +7,49 @@ import SwiftUI
 import UIKit
 import VideoToolbox
 
-enum StreamResolution: String, CaseIterable, Identifiable {
-    case uhd4k = "4K"
-    case hd1080 = "1080p"
-    case hd720 = "720p"
-
-    var id: String { rawValue }
-
-    var size: CGSize {
-        switch self {
-        case .uhd4k: return CGSize(width: 3840, height: 2160)
-        case .hd1080: return CGSize(width: 1920, height: 1080)
-        case .hd720: return CGSize(width: 1280, height: 720)
-        }
-    }
-
-    var preset: AVCaptureSession.Preset {
-        switch self {
-        case .uhd4k: return .hd4K3840x2160
-        case .hd1080: return .hd1920x1080
-        case .hd720: return .hd1280x720
-        }
-    }
-}
-
-enum StreamCodecOption: String, CaseIterable, Identifiable {
-    case hevc = "HEVC"
-    case h264 = "H264"
-
-    var id: String { rawValue }
-    var displayName: String { self == .hevc ? "HEVC (H.265)" : "H.264" }
-}
-
 @MainActor
 final class StreamManager: ObservableObject {
-    @AppStorage("host_ip") var hostIp: String = ""
-    @AppStorage("port") var port: Int = 9000
-    @AppStorage("resolution") var resolutionRaw: String = StreamResolution.uhd4k.rawValue
-    @AppStorage("fps") var fps: Int = 30
-    @AppStorage("codec") var codecRaw: String = StreamCodecOption.hevc.rawValue
-    @AppStorage("bitrate_mbps") var bitrateMbps: Int = 16
-    @AppStorage("latency_ms") var latencyMs: Int = 50
-    @AppStorage("audio_enabled") var audioEnabled: Bool = false
+    private let profilesKey = "obs_4k_cam_ios_profiles_v2"
+    private let activeIdKey = "obs_4k_cam_ios_active_profile_v2"
+    private let historyKey = "obs_4k_cam_ios_history_v2"
+
+    @AppStorage("theme_pref") var themePrefRaw: String = AppThemePreference.dark.rawValue
+    @AppStorage("lang_pref") var langPrefRaw: String = AppLanguagePreference.arabic.rawValue
+
+    @Published var profiles: [StreamProfile] = []
+    @Published var activeProfile: StreamProfile = StreamProfile.builtInPresets()[0]
+    @Published var passphraseInput: String = ""
+    @Published var history: [StreamSessionRecord] = []
+    @Published var capabilities = CameraCapabilities()
 
     @Published var isStreaming = false
     @Published var isConnecting = false
     @Published var isTorchOn = false
     @Published var isFrontCamera = false
+    @Published var isAudioMuted = false
+    @Published var isTestingMic = false
+    @Published var micLevelPercent: Int = 0
+    @Published var micLevelDb: Int = -60
+
+    // Pro Camera States
+    @Published var zoomFactor: CGFloat = 1.0
+    @Published var exposureBias: Float = 0.0
+    @Published var isExposureLocked = false
+    @Published var isWhiteBalanceLocked = false
+    @Published var isFocusLocked = false
+
+    // Telemetry
     @Published var statusMessage = "جاهز للبث"
     @Published var statsLine = "3840x2160 • 30fps • HEVC"
+    @Published var telemetryLine = "Loss: 0 • Drop: 0"
+    @Published var durationText = "00:00:00"
+    @Published var quality: ConnectionQuality = .offline
+    @Published var batteryPercent: Int = 100
+    @Published var thermalWarningText: String? = nil
+    @Published var permissionAlertText: String? = nil
+    @Published var diagnosticText: String = ""
     @Published var isError = false
+    @Published var capabilityWarning: String? = nil
 
     let mixer = MediaMixer()
     let previewView = MTHKView(frame: .zero)
@@ -63,159 +57,560 @@ final class StreamManager: ObservableObject {
     private var connection: SRTConnection?
     private var stream: SRTStream?
     private var statsTask: Task<Void, Never>?
+    private var micTestTask: Task<Void, Never>?
+    private var audioRecorder: AVAudioRecorder?
     private var lastBytesSent: UInt64 = 0
+    private var lastLostPackets: Int32 = 0
+    private var lastDroppedPackets: Int32 = 0
+    private var reconnectCount = 0
+    private var streamStartDate: Date?
+    private var bitrateSamples: [Double] = []
+    private var currentVideoDevice: AVCaptureDevice?
+    private var userStopped = false
 
-    var resolution: StreamResolution {
-        get { StreamResolution(rawValue: resolutionRaw) ?? .uhd4k }
-        set { resolutionRaw = newValue.rawValue }
+    var isArabic: Bool { langPrefRaw == AppLanguagePreference.arabic.rawValue }
+
+    var themePreference: AppThemePreference {
+        get { AppThemePreference(rawValue: themePrefRaw) ?? .dark }
+        set { themePrefRaw = newValue.rawValue }
     }
 
-    var codec: StreamCodecOption {
-        get { StreamCodecOption(rawValue: codecRaw) ?? .hevc }
-        set { codecRaw = newValue.rawValue }
+    var languagePreference: AppLanguagePreference {
+        get { AppLanguagePreference(rawValue: langPrefRaw) ?? .arabic }
+        set { langPrefRaw = newValue.rawValue }
     }
+
+    init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        loadStorage()
+        updateBatteryAndThermal()
+    }
+
+    // MARK: - Storage & Profiles
+
+    private func loadStorage() {
+        if let data = UserDefaults.standard.data(forKey: profilesKey),
+           let decoded = try? JSONDecoder().decode([StreamProfile].self, from: data),
+           !decoded.isEmpty {
+            profiles = decoded
+        } else {
+            profiles = StreamProfile.builtInPresets()
+            saveProfiles()
+        }
+
+        let savedId = UserDefaults.standard.string(forKey: activeIdKey)
+        activeProfile = profiles.first(where: { $0.id == savedId }) ?? profiles[0]
+        passphraseInput = KeychainHelper.loadPassphrase(forProfileId: activeProfile.id)
+
+        if let hData = UserDefaults.standard.data(forKey: historyKey),
+           let hDecoded = try? JSONDecoder().decode([StreamSessionRecord].self, from: hData) {
+            history = hDecoded
+        }
+    }
+
+    func saveActiveProfileChanges() {
+        if let idx = profiles.firstIndex(where: { $0.id == activeProfile.id }) {
+            profiles[idx] = activeProfile
+        } else {
+            profiles.insert(activeProfile, at: 0)
+        }
+        saveProfiles()
+        UserDefaults.standard.set(activeProfile.id, forKey: activeIdKey)
+        KeychainHelper.savePassphrase(passphraseInput, forProfileId: activeProfile.id)
+    }
+
+    func selectProfile(_ profile: StreamProfile) {
+        activeProfile = profile
+        UserDefaults.standard.set(profile.id, forKey: activeIdKey)
+        passphraseInput = KeychainHelper.loadPassphrase(forProfileId: profile.id)
+        if !isStreaming {
+            Task { await configureCaptureSession() }
+        }
+    }
+
+    func createNewProfile() {
+        let created = StreamProfile(
+            name: "Studio \(profiles.count + 1)",
+            hostIp: activeProfile.hostIp,
+            port: activeProfile.port
+        )
+        profiles.insert(created, at: 0)
+        saveProfiles()
+        selectProfile(created)
+    }
+
+    func deleteActiveProfile() {
+        guard profiles.count > 1 else { return }
+        let removedId = activeProfile.id
+        profiles.removeAll { $0.id == removedId }
+        KeychainHelper.deletePassphrase(forProfileId: removedId)
+        saveProfiles()
+        selectProfile(profiles[0])
+    }
+
+    func exportProfilesJson() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(profiles),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
+    }
+
+    func importProfilesJson(_ json: String) -> Int {
+        guard let data = json.data(using: .utf8),
+              let imported = try? JSONDecoder().decode([StreamProfile].self, from: data),
+              !imported.isEmpty else {
+            return 0
+        }
+        for item in imported {
+            if let idx = profiles.firstIndex(where: { $0.id == item.id }) {
+                profiles[idx] = item
+            } else {
+                profiles.append(item)
+            }
+        }
+        saveProfiles()
+        return imported.count
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        UserDefaults.standard.removeObject(forKey: historyKey)
+    }
+
+    private func saveProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: profilesKey)
+        }
+    }
+
+    private func appendHistory(_ record: StreamSessionRecord) {
+        history.insert(record, at: 0)
+        if history.count > 30 { history = Array(history.prefix(30)) }
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: historyKey)
+        }
+    }
+
+    // MARK: - Camera & Capabilities
 
     func setupCamera() async {
         let camGranted = await AVCaptureDevice.requestAccess(for: .video)
         guard camGranted else {
             isError = true
-            statusMessage = "يرجى السماح بصلاحية الكاميرا"
+            permissionAlertText = isArabic
+                ? "تم رفض صلاحية الكاميرا. فعّلها من الإعدادات."
+                : "Camera permission denied. Enable it in Settings."
+            statusMessage = permissionAlertText ?? ""
             return
         }
+        permissionAlertText = nil
 
-        if audioEnabled {
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+        if activeProfile.audioEnabled {
+            let micOk = await AVCaptureDevice.requestAccess(for: .audio)
+            if !micOk {
+                permissionAlertText = isArabic
+                    ? "تم رفض صلاحية الميكروفون."
+                    : "Microphone permission denied."
+            }
         }
 
         await mixer.addOutput(previewView)
         await configureCaptureSession()
         await mixer.startCapturing()
 
-        if hostIp.isEmpty {
+        if activeProfile.hostIp.isEmpty && activeProfile.srtMode == .caller {
             await discoverObs(autoStart: false)
         }
     }
 
     func configureCaptureSession() async {
         let position: AVCaptureDevice.Position = isFrontCamera ? .front : .back
-        let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
-            ?? AVCaptureDevice.default(for: .video)
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+            ?? AVCaptureDevice.default(for: .video) else {
+            capabilities = CameraCapabilities(hasCamera: false)
+            isError = true
+            statusMessage = isArabic ? "لا توجد كاميرا متاحة" : "No camera device available"
+            return
+        }
+        currentVideoDevice = device
+        inspectCapabilities(for: device)
 
-        let targetPreset: AVCaptureSession.Preset = (position == .front && resolution == .uhd4k)
-            ? .hd1920x1080
-            : resolution.preset
+        let chosenRes = resolveSupportedResolution()
+        let chosenFps = resolveSupportedFps(for: chosenRes)
+        if chosenRes != activeProfile.resolution || chosenFps != activeProfile.fps {
+            capabilityWarning = isArabic
+                ? "تنبيه: \(activeProfile.resolution.rawValue) @ \(activeProfile.fps)fps غير مدعوم لهذه الكاميرا، تم ضبط \(chosenRes.rawValue) @ \(chosenFps)fps"
+                : "Notice: \(activeProfile.resolution.rawValue) @ \(activeProfile.fps)fps unsupported on active sensor; using \(chosenRes.rawValue) @ \(chosenFps)fps"
+        } else {
+            capabilityWarning = nil
+        }
 
-        await mixer.setSessionPreset(targetPreset)
+        await mixer.setSessionPreset(chosenRes.preset)
         await mixer.setVideoOrientation(currentVideoOrientation())
-        try? await mixer.setFrameRate(Float64(fps))
+        try? await mixer.setFrameRate(Float64(chosenFps))
 
         do {
             try await mixer.attachVideo(device, track: 0)
         } catch {
             isError = true
-            statusMessage = "تعذر تشغيل الكاميرا: \(error.localizedDescription)"
+            statusMessage = isArabic
+                ? "تعذر تشغيل الكاميرا: \(error.localizedDescription)"
+                : "Camera failed: \(error.localizedDescription)"
             return
         }
 
-        if audioEnabled, let mic = AVCaptureDevice.default(for: .audio) {
+        await mixer.configuration { session in
+            for conn in session.connections where conn.isVideoStabilizationSupported {
+                conn.preferredVideoStabilizationMode = self.activeProfile.stabilizationEnabled ? .auto : .off
+            }
+        }
+
+        if activeProfile.audioEnabled, let mic = AVCaptureDevice.default(for: .audio) {
             try? await mixer.attachAudio(mic, track: 0)
         } else {
             try? await mixer.attachAudio(nil, track: 0)
         }
+        await applyMuteState()
 
-        let size = (position == .front && resolution == .uhd4k) ? StreamResolution.hd1080.size : resolution.size
-        statsLine = "\(Int(size.width))x\(Int(size.height)) • \(fps)fps • \(codec.rawValue)"
+        let size = chosenRes.size
+        statsLine = "\(Int(size.width))x\(Int(size.height)) • \(chosenFps)fps • \(activeProfile.codec.rawValue)"
     }
+
+    private func inspectCapabilities(for device: AVCaptureDevice) {
+        var resSet: Set<StreamResolution> = []
+        var fpsMap: [StreamResolution: Set<Int>] = [:]
+        for res in StreamResolution.allCases {
+            var supportedRates: Set<Int> = []
+            for format in device.formats {
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                guard Int(dims.width) >= Int(res.size.width),
+                      Int(dims.height) >= Int(res.size.height) else { continue }
+                for range in format.videoSupportedFrameRateRanges {
+                    for candidate in [24, 30, 60] where Double(candidate) <= range.maxFrameRate + 0.1 {
+                        supportedRates.insert(candidate)
+                    }
+                }
+            }
+            if !supportedRates.isEmpty {
+                resSet.insert(res)
+                fpsMap[res] = supportedRates
+            }
+        }
+        if resSet.isEmpty {
+            resSet = [.hd1080, .hd720]
+            fpsMap[.hd1080] = [24, 30]
+            fpsMap[.hd720] = [24, 30]
+        }
+
+        capabilities = CameraCapabilities(
+            hasCamera: true,
+            supportedResolutions: resSet,
+            supportedFpsByResolution: fpsMap,
+            minZoom: 1.0,
+            maxZoom: min(device.activeFormat.videoMaxZoomFactor, 8.0),
+            minExposureBias: device.minExposureTargetBias,
+            maxExposureBias: device.maxExposureTargetBias,
+            supportsTorch: device.hasTorch
+        )
+        zoomFactor = min(max(device.videoZoomFactor, 1.0), capabilities.maxZoom)
+        exposureBias = device.exposureTargetBias
+    }
+
+    private func resolveSupportedResolution() -> StreamResolution {
+        if capabilities.supportedResolutions.contains(activeProfile.resolution) {
+            return activeProfile.resolution
+        }
+        if capabilities.supportedResolutions.contains(.hd1080) { return .hd1080 }
+        return .hd720
+    }
+
+    private func resolveSupportedFps(for res: StreamResolution) -> Int {
+        let rates = capabilities.supportedFps(for: res)
+        if rates.contains(activeProfile.fps) { return activeProfile.fps }
+        if rates.contains(30) { return 30 }
+        return rates.max() ?? 30
+    }
+
+    // MARK: - Pro Camera Controls
+
+    func applyZoom(_ factor: CGFloat) {
+        guard let device = currentVideoDevice else { return }
+        let clamped = min(max(factor, 1.0), capabilities.maxZoom)
+        do {
+            try device.lockForConfiguration()
+            device.videoZoomFactor = clamped
+            device.unlockForConfiguration()
+            zoomFactor = clamped
+        } catch {}
+    }
+
+    func applyExposure(bias: Float, locked: Bool) {
+        guard let device = currentVideoDevice else { return }
+        let clamped = min(max(bias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(clamped)
+            if locked && device.isExposureModeSupported(.locked) {
+                device.exposureMode = .locked
+            } else if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+            exposureBias = clamped
+            isExposureLocked = locked
+        } catch {}
+    }
+
+    func setWhiteBalanceLocked(_ locked: Bool) {
+        guard let device = currentVideoDevice else { return }
+        do {
+            try device.lockForConfiguration()
+            if locked && device.isWhiteBalanceModeSupported(.locked) {
+                device.whiteBalanceMode = .locked
+            } else if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+            device.unlockForConfiguration()
+            isWhiteBalanceLocked = locked
+        } catch {}
+    }
+
+    func setFocusLocked(_ locked: Bool) {
+        guard let device = currentVideoDevice else { return }
+        do {
+            try device.lockForConfiguration()
+            if locked && device.isFocusModeSupported(.locked) {
+                device.focusMode = .locked
+            } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            device.unlockForConfiguration()
+            isFocusLocked = locked
+        } catch {}
+    }
+
+    func tapToFocus(normalizedPoint: CGPoint) {
+        guard let device = currentVideoDevice else { return }
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
+                device.focusPointOfInterest = normalizedPoint
+                device.focusMode = .autoFocus
+            }
+            if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
+                device.exposurePointOfInterest = normalizedPoint
+                device.exposureMode = .autoExpose
+            }
+            device.unlockForConfiguration()
+        } catch {}
+    }
+
+    func toggleMute() async {
+        isAudioMuted.toggle()
+        await applyMuteState()
+    }
+
+    private func applyMuteState() async {
+        var settings = await mixer.audioMixerSettings
+        settings.isMuted = isAudioMuted || !activeProfile.audioEnabled
+        await mixer.setAudioMixerSettings(settings)
+    }
+
+    // MARK: - Discovery & Diagnostics
 
     func discoverObs(autoStart: Bool) async {
         isError = false
-        statusMessage = "جاري البحث عن OBS…"
+        statusMessage = isArabic ? "جاري البحث عن OBS…" : "Discovering OBS…"
         let result = await ObsDiscovery.findObsHost()
         if let found = result.ip, !found.isEmpty {
-            hostIp = found
+            activeProfile.hostIp = found
             if let discoveredPort = result.port {
-                port = discoveredPort
+                activeProfile.port = discoveredPort
             }
+            saveActiveProfileChanges()
             let name = result.hostName ?? found
-            statusMessage = "تم العثور على \(name) (\(found))"
+            statusMessage = isArabic ? "تم العثور على \(name) (\(found))" : "Found \(name) (\(found))"
             if autoStart && !isStreaming {
                 await startStreaming()
             }
         } else {
             isError = true
             let local = result.localIps.first ?? "-"
-            statusMessage = "لم يُعثر على OBS (IP الهاتف: \(local))"
+            statusMessage = isArabic ? "لم يُعثر على OBS (IP الهاتف: \(local))" : "OBS not found (Phone IP: \(local))"
         }
     }
 
+    func runDiagnostics() async {
+        diagnosticText = isArabic ? "جاري فحص الشبكة والمنفذ…" : "Running connection diagnostics…"
+        let report = await ObsDiscovery.runDiagnostics(hostIp: activeProfile.hostIp, port: activeProfile.port)
+        diagnosticText =
+            "LAN/Hotspot: \(report.hasLocalNetwork ? "OK (\(report.localIp ?? "-"))" : "MISSING") | " +
+            "Companion UDP: \(report.companionUdpResponsive ? "OK" : "No") | " +
+            "OBS WS: \(report.obsWsReachable ? "OK (\(report.rttMs ?? 0)ms)" : "Closed") | " +
+            "UDP Send: \(report.udpSendOk ? "OK" : "Failed")"
+    }
+
+    func toggleMicTest() {
+        if isTestingMic {
+            stopMicTest()
+            return
+        }
+        guard !isStreaming else { return }
+        Task {
+            let ok = await AVCaptureDevice.requestAccess(for: .audio)
+            guard ok else {
+                permissionAlertText = isArabic ? "تم رفض صلاحية الميكروفون" : "Microphone permission denied"
+                return
+            }
+            startMicTestInternal()
+        }
+    }
+
+    private func startMicTestInternal() {
+        stopMicTest()
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatAppleLossless),
+            AVSampleRateKey: 48000.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.min.rawValue
+        ]
+        let url = URL(fileURLWithPath: "/dev/null")
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.isMeteringEnabled = true
+            recorder.record()
+            audioRecorder = recorder
+            isTestingMic = true
+            micTestTask = Task { [weak self] in
+                while let self, !Task.isCancelled, let rec = self.audioRecorder {
+                    rec.updateMeters()
+                    let db = Int(rec.averagePower(forChannel: 0))
+                    let norm = max(0, min(100, (db + 60) * 100 / 60))
+                    self.micLevelDb = max(-60, min(0, db))
+                    self.micLevelPercent = norm
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+            }
+        } catch {
+            diagnosticText = "Mic test failed: \(error.localizedDescription)"
+        }
+    }
+
+    func stopMicTest() {
+        micTestTask?.cancel()
+        micTestTask = nil
+        audioRecorder?.stop()
+        audioRecorder = nil
+        isTestingMic = false
+    }
+
+    // MARK: - Streaming
+
     func toggleStreaming() async {
         if isStreaming || isConnecting {
-            await stopStreaming()
+            await stopStreaming(endReason: "Stopped by user")
         } else {
             await startStreaming()
         }
     }
 
     func startStreaming() async {
-        if hostIp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        stopMicTest()
+        guard capabilities.hasCamera else {
+            isError = true
+            statusMessage = isArabic ? "لا توجد كاميرا متاحة" : "No camera hardware"
+            return
+        }
+
+        if activeProfile.srtMode == .caller &&
+            activeProfile.hostIp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await discoverObs(autoStart: true)
             return
         }
 
+        if let validationError = StreamConfigValidator.validate(profile: activeProfile, passphrase: passphraseInput) {
+            isError = true
+            statusMessage = isArabic
+                ? "إعداد غير صالح (\(validationError))"
+                : "Invalid config (\(validationError))"
+            return
+        }
+
+        userStopped = false
+        reconnectCount = 0
+        bitrateSamples = []
+        lastLostPackets = 0
+        lastDroppedPackets = 0
         isError = false
         isConnecting = true
-        statusMessage = "جاري الاتصال بـ \(hostIp)…"
+        statusMessage = activeProfile.srtMode == .listener
+            ? (isArabic ? "بانتظار سحب OBS على منفذ \(activeProfile.port)…" : "Listening for OBS on port \(activeProfile.port)…")
+            : (isArabic ? "جاري الاتصال بـ \(activeProfile.hostIp)…" : "Connecting to \(activeProfile.hostIp)…")
 
         await configureCaptureSession()
+        let chosenRes = resolveSupportedResolution()
+        let chosenFps = resolveSupportedFps(for: chosenRes)
 
         let conn = SRTConnection()
         let srtStream = SRTStream(connection: conn)
         self.connection = conn
         self.stream = srtStream
 
-        let targetSize = (isFrontCamera && resolution == .uhd4k) ? StreamResolution.hd1080.size : resolution.size
-        let profile = codec == .hevc
+        let profileLevel = activeProfile.codec == .hevc
             ? (kVTProfileLevel_HEVC_Main_AutoLevel as String)
             : (kVTProfileLevel_H264_High_AutoLevel as String)
 
         let videoSettings = VideoCodecSettings(
-            videoSize: targetSize,
-            bitRate: bitrateMbps * 1_000_000,
-            profileLevel: profile,
+            videoSize: chosenRes.size,
+            bitRate: activeProfile.bitrateMbps * 1_000_000,
+            profileLevel: profileLevel,
             scalingMode: .trim,
             bitRateMode: .average,
             maxKeyFrameIntervalDuration: 1,
             allowFrameReordering: false,
             isLowLatencyRateControlEnabled: true,
             isHardwareAcceleratedEnabled: true,
-            expectedFrameRate: Double(fps),
-            codec: codec == .hevc ? .hevc : .h264
+            expectedFrameRate: Double(chosenFps),
+            codec: activeProfile.codec == .hevc ? .hevc : .h264
         )
 
         do {
-            await srtStream.setExpectedMedias(audioEnabled ? [.video, .audio] : [.video])
+            await srtStream.setExpectedMedias(activeProfile.audioEnabled ? [.video, .audio] : [.video])
             try await srtStream.setVideoSettings(videoSettings)
-            if audioEnabled {
+            if activeProfile.audioEnabled {
                 try await srtStream.setAudioSettings(AudioCodecSettings(bitRate: 128_000))
             }
 
-            let urlString = "srt://\(hostIp):\(port)?latency=\(latencyMs * 1000)"
-            try await conn.connect(URL(string: urlString))
+            guard let srtUrl = StreamConfigValidator.buildSrtUrl(profile: activeProfile, passphrase: passphraseInput) else {
+                throw NSError(domain: "Obs4KCam", code: -1, userInfo: [NSLocalizedDescriptionKey: "Malformed SRT URL"])
+            }
+            try await conn.connect(srtUrl)
             await mixer.addOutput(srtStream)
             await srtStream.publish()
 
+            streamStartDate = Date()
             isConnecting = false
             isStreaming = true
-            statusMessage = "LIVE • \(Int(targetSize.width))x\(Int(targetSize.height)) \(codec.rawValue)"
-            startStatsLoop()
+            quality = .excellent
+            statusMessage = "LIVE • \(Int(chosenRes.size.width))x\(Int(chosenRes.size.height)) \(activeProfile.codec.rawValue)"
+            startStatsLoop(resolution: chosenRes, fps: chosenFps)
         } catch {
-            await stopStreaming()
+            await stopStreaming(endReason: "Connect error: \(error.localizedDescription)")
             isError = true
-            statusMessage = "فشل الاتصال: \(error.localizedDescription)"
+            statusMessage = isArabic
+                ? "فشل الاتصال: \(error.localizedDescription)"
+                : "Connection failed: \(error.localizedDescription)"
         }
     }
 
-    func stopStreaming() async {
+    func stopStreaming(endReason: String = "Stopped") async {
+        let wasLive = isStreaming || streamStartDate != nil
+        userStopped = true
         statsTask?.cancel()
         statsTask = nil
         lastBytesSent = 0
@@ -231,8 +626,35 @@ final class StreamManager: ObservableObject {
         connection = nil
         isConnecting = false
         isStreaming = false
+        quality = .offline
+        durationText = "00:00:00"
+
+        if wasLive, let start = streamStartDate {
+            let duration = max(0, Int(Date().timeIntervalSince(start)))
+            let avgMbps = bitrateSamples.isEmpty ? 0.0 : (bitrateSamples.reduce(0, +) / Double(bitrateSamples.count))
+            let res = resolveSupportedResolution()
+            let fps = resolveSupportedFps(for: res)
+            appendHistory(
+                StreamSessionRecord(
+                    startedAt: start,
+                    durationSeconds: duration,
+                    profileName: activeProfile.name,
+                    target: activeProfile.srtMode == .listener
+                        ? "Listener:\(activeProfile.port)"
+                        : "\(activeProfile.hostIp):\(activeProfile.port)",
+                    resolutionLabel: res.rawValue,
+                    fps: fps,
+                    codec: activeProfile.codec.rawValue,
+                    avgMbps: avgMbps,
+                    reconnectCount: reconnectCount,
+                    endReason: endReason
+                )
+            )
+            streamStartDate = nil
+        }
+
         if !isError {
-            statusMessage = "جاهز للبث"
+            statusMessage = isArabic ? "جاهز للبث" : "Ready"
         }
     }
 
@@ -243,34 +665,74 @@ final class StreamManager: ObservableObject {
     }
 
     func toggleTorch() async {
-        guard !isFrontCamera else { return }
+        guard !isFrontCamera, capabilities.supportsTorch else { return }
         isTorchOn.toggle()
         await mixer.setTorchEnabled(isTorchOn)
     }
 
-    private func startStatsLoop() {
+    func updateVideoOrientationOnRotate() async {
+        guard !isStreaming else { return }
+        await mixer.setVideoOrientation(currentVideoOrientation())
+    }
+
+    private func startStatsLoop(resolution: StreamResolution, fps: Int) {
         statsTask?.cancel()
         lastBytesSent = 0
         statsTask = Task { [weak self] in
             while let self, !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self.updateBatteryAndThermal()
+                if let start = self.streamStartDate {
+                    let secs = max(0, Int(Date().timeIntervalSince(start)))
+                    self.durationText = String(format: "%02d:%02d:%02d", secs / 3600, (secs % 3600) / 60, secs % 60)
+                }
                 guard let conn = self.connection, self.isStreaming else { break }
                 if let perf = await conn.performanceData {
                     let delta = perf.byteSentTotal >= self.lastBytesSent ? (perf.byteSentTotal - self.lastBytesSent) : 0
                     self.lastBytesSent = perf.byteSentTotal
                     let mbps = Double(delta * 8) / 1_000_000.0
-                    let size = (self.isFrontCamera && self.resolution == .uhd4k)
-                        ? StreamResolution.hd1080.size
-                        : self.resolution.size
+                    self.bitrateSamples.append(mbps)
+
+                    let lostDelta = max(0, perf.pktSndLossTotal - self.lastLostPackets)
+                    let dropDelta = max(0, perf.pktSndDropTotal - self.lastDroppedPackets)
+                    self.lastLostPackets = perf.pktSndLossTotal
+                    self.lastDroppedPackets = perf.pktSndDropTotal
+
+                    if dropDelta >= 15 || lostDelta >= 20 {
+                        self.quality = .poor
+                    } else if dropDelta >= 5 || lostDelta >= 5 {
+                        self.quality = .fair
+                    } else if dropDelta > 0 || lostDelta > 0 {
+                        self.quality = .good
+                    } else {
+                        self.quality = .excellent
+                    }
+
                     self.statsLine = String(
-                        format: "%dx%d • %dfps • %.1f Mbps",
-                        Int(size.width),
-                        Int(size.height),
-                        self.fps,
-                        mbps
+                        format: "%dx%d • %dfps • %.1f Mbps • %@",
+                        Int(resolution.size.width),
+                        Int(resolution.size.height),
+                        fps,
+                        mbps,
+                        self.activeProfile.codec.rawValue
                     )
+                    self.telemetryLine = "Loss:\(perf.pktSndLossTotal) • Drop:\(perf.pktSndDropTotal) • Retx:\(perf.pktRetransTotal) • Bat:\(self.batteryPercent)%"
                 }
             }
+        }
+    }
+
+    private func updateBatteryAndThermal() {
+        let lvl = UIDevice.current.batteryLevel
+        batteryPercent = lvl >= 0 ? Int(lvl * 100) : 100
+        let state = ProcessInfo.processInfo.thermalState
+        switch state {
+        case .serious, .critical:
+            thermalWarningText = isArabic
+                ? "تنبيه حرارة مرتفعة — يُنصح بـ 1080p أو التعتيم"
+                : "High thermal state — consider 1080p or Dimmer"
+        default:
+            thermalWarningText = nil
         }
     }
 
@@ -278,6 +740,11 @@ final class StreamManager: ObservableObject {
         let orientation = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.interfaceOrientation
-        return orientation == .landscapeLeft ? .landscapeLeft : .landscapeRight
+        switch orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        default: return .landscapeRight
+        }
     }
 }

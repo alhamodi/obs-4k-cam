@@ -47,8 +47,7 @@ enum MacNetworkHelper {
         }
     }
 
-    static func bestMatchingIP(forSenderIP senderIP: String) -> String? {
-        let interfaces = activeIPv4Interfaces()
+    static func bestMatchingIP(forSenderIP senderIP: String, among interfaces: [MacNetworkInterface] = activeIPv4Interfaces()) -> String? {
         let senderParts = senderIP.split(separator: ".").prefix(3)
         if senderParts.count == 3 {
             let prefix = senderParts.joined(separator: ".") + "."
@@ -89,6 +88,7 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
     }
 
     var onClientPing: (@Sendable (String) -> Void)?
+    var onBindStatus: (@Sendable (Bool, String?) -> Void)?
 
     func start() {
         queue.async { [weak self] in
@@ -110,7 +110,10 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
     private func startOnQueue() {
         guard fd < 0 else { return }
         let sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard sock >= 0 else { return }
+        guard sock >= 0 else {
+            onBindStatus?(false, "Socket creation failed")
+            return
+        }
 
         var yes: Int32 = 1
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -129,7 +132,9 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
             }
         }
         guard bindResult == 0 else {
+            let err = String(cString: strerror(errno))
             close(sock)
+            onBindStatus?(false, err)
             return
         }
 
@@ -146,6 +151,7 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
         }
         readSource = source
         source.resume()
+        onBindStatus?(true, nil)
     }
 
     private func handleIncomingPacket() {
@@ -163,16 +169,15 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
 
         let message = String(bytes: buffer.prefix(count), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard message == "OBS4K_DISCOVER" else { return }
+        guard message == DiscoveryProtocol.discoverMessage else { return }
 
         var senderIpBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         inet_ntop(AF_INET, &sender.sin_addr, &senderIpBuf, socklen_t(INET_ADDRSTRLEN))
         let senderIP = String(cString: senderIpBuf)
 
         let hostIP = MacNetworkHelper.bestMatchingIP(forSenderIP: senderIP) ?? ""
-        let portValue = srtPort
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let response = "OBS4K_HOST|\(hostIP)|\(portValue)|\(hostName)"
+        let response = DiscoveryProtocol.formatReply(hostIp: hostIP, srtPort: srtPort, hostName: hostName)
         let bytes = Array(response.utf8)
 
         _ = bytes.withUnsafeBytes { raw in

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="studio_bg">#0B0D10</color>
+    <color name="studio_surface">#F0151922</color>
+    <color name="studio_surface_pill">#CC11151E</color>
+    <color name="studio_stroke">#2EFFFFFF</color>
+    <color name="studio_pill_stroke">#30FFFFFF</color>
+    <color name="studio_text">#F5F7FA</color>
+    <color name="studio_text_on_dark">#F8FAFC</color>
+    <color name="studio_text_muted">#9AA4B2</color>
+    <color name="studio_text_muted_on_dark">#CBD5E1</color>
+    <color name="accent_live">#EF4444</color>
+    <color name="accent_start">#10B981</color>
+    <color name="accent_connecting">#F59E0B</color>
+    <color name="accent_idle">#64748B</color>
+    <color name="accent_excellent">#22C55E</color>
+    <color name="accent_good">#3B82F6</color>
+    <color name="accent_fair">#F59E0B</color>
+    <color name="accent_poor">#EF4444</color>
+    <color name="chip_bg">#1E2430</color>
+    <color name="chip_checked">#2563EB</color>
+    <color name="input_bg">#1B202B</color>
+</resources>

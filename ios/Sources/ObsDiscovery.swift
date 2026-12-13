@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 
 struct DiscoveryResult: Sendable {
     let ip: String?
@@ -7,6 +7,19 @@ struct DiscoveryResult: Sendable {
     let hostName: String?
     let viaCompanion: Bool
     let localIps: [String]
+}
+
+struct ConnectionDiagnosticsReport: Sendable {
+    let hasLocalNetwork: Bool
+    let localIp: String?
+    let companionUdpResponsive: Bool
+    let obsWsReachable: Bool
+    let rttMs: Int?
+    let udpSendOk: Bool
+
+    var passed: Bool {
+        hasLocalNetwork && (companionUdpResponsive || obsWsReachable || udpSendOk)
+    }
 }
 
 enum ObsDiscovery {
@@ -17,6 +30,10 @@ enum ObsDiscovery {
         let ip: String
         let broadcastIp: String?
         let priority: Int
+    }
+
+    static func currentLocalIPs() -> [String] {
+        collectLocalInterfaces().map(\.ip)
     }
 
     static func findObsHost() async -> DiscoveryResult {
@@ -45,6 +62,50 @@ enum ObsDiscovery {
         }.value
     }
 
+    static func runDiagnostics(hostIp: String, port: Int) async -> ConnectionDiagnosticsReport {
+        await Task.detached(priority: .userInitiated) {
+            let nets = collectLocalInterfaces()
+            let localIp = nets.first?.ip
+            guard !nets.isEmpty else {
+                return ConnectionDiagnosticsReport(
+                    hasLocalNetwork: false,
+                    localIp: nil,
+                    companionUdpResponsive: false,
+                    obsWsReachable: false,
+                    rttMs: nil,
+                    udpSendOk: false
+                )
+            }
+
+            let trimmedIp = hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedIp.isEmpty, (1...65535).contains(port) else {
+                return ConnectionDiagnosticsReport(
+                    hasLocalNetwork: true,
+                    localIp: localIp,
+                    companionUdpResponsive: false,
+                    obsWsReachable: false,
+                    rttMs: nil,
+                    udpSendOk: false
+                )
+            }
+
+            let start = Date()
+            let wsOpen = isTcpPortOpen(ip: trimmedIp, port: obsWsPort, timeoutMs: 1200)
+            let rtt = wsOpen ? Int(Date().timeIntervalSince(start) * 1000) : nil
+            let companionOk = probeCompanionDirect(ip: trimmedIp)
+            let udpOk = canSendUdp(ip: trimmedIp, port: UInt16(port))
+
+            return ConnectionDiagnosticsReport(
+                hasLocalNetwork: true,
+                localIp: localIp,
+                companionUdpResponsive: companionOk,
+                obsWsReachable: wsOpen,
+                rttMs: rtt,
+                udpSendOk: udpOk
+            )
+        }.value
+    }
+
     private static func collectLocalInterfaces() -> [NetInterface] {
         var result: [NetInterface] = []
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
@@ -61,9 +122,9 @@ enum ObsDiscovery {
             let name = String(cString: current.pointee.ifa_name).lowercased()
             let priority: Int
             if name.hasPrefix("bridge") || name.hasPrefix("ap") {
-                priority = 0 // Personal Hotspot on iOS
+                priority = 0
             } else if name.hasPrefix("en") {
-                priority = 1 // Wi-Fi
+                priority = 1
             } else {
                 priority = 2
             }
@@ -84,6 +145,63 @@ enum ObsDiscovery {
             result.append(NetInterface(ip: ip, broadcastIp: broadcastIp, priority: priority))
         }
         return result.sorted { $0.priority < $1.priority }
+    }
+
+    private static func probeCompanionDirect(ip: String) -> Bool {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var tv = timeval(tv_sec: 0, tv_usec: 600_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var dst = sockaddr_in()
+        dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dst.sin_family = sa_family_t(AF_INET)
+        dst.sin_port = discoveryUdpPort.bigEndian
+        guard inet_pton(AF_INET, ip, &dst.sin_addr) == 1 else { return false }
+
+        let payload = Array("OBS4K_DISCOVER".utf8)
+        _ = payload.withUnsafeBytes { bytes in
+            withUnsafePointer(to: &dst) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    sendto(fd, bytes.baseAddress, bytes.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 256)
+        var sender = sockaddr_in()
+        var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let received = withUnsafeMutablePointer(to: &sender) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                recvfrom(fd, &buffer, buffer.count, 0, sa, &senderLen)
+            }
+        }
+        guard received > 0, let msg = String(bytes: buffer.prefix(received), encoding: .utf8) else {
+            return false
+        }
+        return msg.hasPrefix("OBS4K_HOST|")
+    }
+
+    private static func canSendUdp(ip: String, port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var dst = sockaddr_in()
+        dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dst.sin_family = sa_family_t(AF_INET)
+        dst.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, ip, &dst.sin_addr) == 1 else { return false }
+
+        var zero: UInt8 = 0
+        let sent = withUnsafePointer(to: &dst) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                sendto(fd, &zero, 1, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return sent >= 0
     }
 
     private static func probeCompanionUdp(nets: [NetInterface]) -> (ip: String, port: Int, hostName: String)? {

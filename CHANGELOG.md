@@ -1,0 +1,37 @@
+# Changelog — OBS 4K Cam
+
+All notable changes to this project will be documented in this file.
+
+## [2.0.0] — 2026-12-13
+
+### Added
+- **Architecture & Security:**
+  - Modularized Android `:obscam` into `model/`, `security/`, `data/`, `camera/`, `network/`, `audio/`, and `system/` packages.
+  - Added `SecureCredentialStore` (Android Keystore AES-256-GCM) for SRT passphrases.
+  - Added `KeychainHelper` (iOS) and `KeychainStore` (macOS) for secure credential storage.
+  - Disabled unencrypted Android Auto-Backup (`android:allowBackup="false"`).
+- **Camera & Hardware Capabilities:**
+  - Real hardware capability inspection (`CapabilityInspector` on Android using `Camera2Base` + `MediaCodecList`; `AVCaptureDevice.formats` probing on iOS).
+  - Portrait + Landscape orientation support on Android and iOS (with orientation lock during active stream on Android).
+  - Pro Camera Controls: Exposure EV slider + AE Lock, White Balance presets + AWB Lock, Focus Lock + Tap-to-Focus, Zoom slider, Video Stabilization (EIS) toggle, and BT.709 color output (`forceBt709Color(true)`).
+  - Real battery & thermal monitoring (`DeviceHealthMonitor` on Android, `ProcessInfo.thermalState` & `UIDevice.batteryLevel` on iOS).
+- **Streaming, Telemetry & Diagnostics:**
+  - Live SRT telemetry dashboard: colored Connection Quality badge (`EXCELLENT`/`GOOD`/`FAIR`/`POOR`), duration timer, RTT ms, packet loss, dropped frames, reconnect counter, and live mute toggle.
+  - Added `SrtConnectionMode` (`Caller` and `Listener`) on iOS.
+  - Added `ConnectionTester` (LAN/Hotspot check, UDP 9001 ping, OBS WebSocket 4455 TCP RTT, UDP send test) and real `AudioLevelTester` (`AudioRecord` / `AVAudioRecorder` RMS dBFS meter).
+- **Productivity & UI/UX:**
+  - Saved Profiles + built-in OBS Studio presets + JSON Export/Import (secrets excluded) + Session History.
+  - Full Arabic (RTL) & English (LTR) support and Dark / Light / System themes across Android, iOS, and macOS.
+  - Built-in OBS Studio setup guide and Exit Confirmation while live.
+- **macOS Companion v2.0.0:**
+  - Added Diagnostics tab (real OBS version/scene/stream/record check, UDP port check, macOS Firewall check), OBS presets, Keychain password management, executable Swift unit tests (`MacCompanionTests.swift`), `codesign --verify`, and `.dmg` packaging.
+- **CI/CD & Documentation:**
+  - Upgraded `.github/workflows/build-all.yml` to run Android unit tests + lint, build APK + AAB, document iOS signing status clearly, build & test macOS `.app` + `.dmg`, and publish GitHub Releases on `v*` tags.
+  - Added full documentation suite (8 markdown docs).
+
+### Fixed
+- Prevented selecting unsupported 4K/60fps combinations blindly without verifying sensor & encoder support.
+- Fixed macOS `OBS 4K Cam.app` Swift concurrency closure issue and added strict `codesign` verification.
+
+## [1.0.0] — 2026-12-12
+- Initial multi-platform release (Android `:obscam`, iOS `HaishinKit` app, macOS companion app, basic GitHub Actions CI).

@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/studio_bg">
+    android:background="#000000">
 
     <com.pedro.library.view.OpenGlView
         android:id="@+id/openGlView"
@@ -15,129 +15,411 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- Top-Left HUD Status Pill -->
+    <!-- Top-Start Studio Telemetry HUD -->
     <LinearLayout
         android:id="@+id/hudStatusPill"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="18dp"
-        android:layout_marginTop="16dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="14dp"
         android:background="@drawable/bg_pill_dark"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingHorizontal="14dp"
         android:paddingVertical="8dp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <View
-            android:id="@+id/statusDot"
-            android:layout_width="10dp"
-            android:layout_height="10dp"
-            android:background="@drawable/bg_dot_idle" />
-
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:orientation="vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/statusDot"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:background="@drawable/bg_dot_idle" />
+
+            <TextView
+                android:id="@+id/qualityBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="@string/quality_offline"
+                android:textColor="@color/accent_excellent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/statusText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:maxWidth="240dp"
+                android:singleLine="true"
                 android:text="@string/status_ready"
-                android:textColor="@color/studio_text"
-                android:textSize="13sp"
+                android:textColor="@color/studio_text_on_dark"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/statsText"
+                android:id="@+id/durationText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="3840x2160 • 30fps • HEVC"
-                android:textColor="@color/studio_text_muted"
-                android:textSize="11sp" />
+                android:layout_marginStart="10dp"
+                android:fontFamily="monospace"
+                android:text="00:00:00"
+                android:textColor="@color/studio_text_on_dark"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/statsText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:fontFamily="monospace"
+            android:text="3840x2160 • 30fps • HEVC"
+            android:textColor="@color/studio_text_muted_on_dark"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/telemetryText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:fontFamily="monospace"
+            android:text="RTT: - • Loss: 0 • Drop: 0 • Bat: 100%"
+            android:textColor="@color/studio_text_muted_on_dark"
+            android:textSize="10sp" />
     </LinearLayout>
 
-    <!-- Right Studio Control Rail -->
+    <!-- Permission / Thermal / Error Banner -->
     <LinearLayout
-        android:id="@+id/controlRail"
+        android:id="@+id/alertBanner"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginEnd="18dp"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_pill_dark"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/hudStatusPill">
+
+        <TextView
+            android:id="@+id/alertBannerText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxWidth="260dp"
+            android:textColor="#FBBF24"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnAlertAction"
+            style="?attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="6dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="@string/btn_open_settings"
+            android:textColor="#60A5FA"
+            android:textSize="11sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Right Studio Action Rail -->
+    <ScrollView
+        android:id="@+id/controlRailScroll"
+        android:layout_width="wrap_content"
+        android:layout_height="0dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginVertical="12dp"
+        android:scrollbars="none"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <ImageButton
-            android:id="@+id/btnDiscover"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_circle_control"
-            android:contentDescription="@string/status_searching_obs"
-            android:padding="10dp"
-            android:src="@drawable/ic_search_obs" />
+        <LinearLayout
+            android:id="@+id/controlRail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
 
-        <ImageButton
-            android:id="@+id/btnSwitchCam"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_circle_control"
-            android:contentDescription="Switch Camera"
-            android:padding="10dp"
-            android:src="@drawable/ic_switch_cam" />
+            <ImageButton
+                android:id="@+id/btnDiscover"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="@string/status_searching_obs"
+                android:padding="9dp"
+                android:src="@drawable/ic_search_obs" />
 
-        <androidx.appcompat.widget.AppCompatButton
-            android:id="@+id/btnStream"
-            android:layout_width="70dp"
-            android:layout_height="70dp"
-            android:layout_marginVertical="4dp"
-            android:background="@drawable/bg_btn_start"
-            android:text="@string/btn_start"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            <ImageButton
+                android:id="@+id/btnSwitchCam"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="Switch Camera"
+                android:padding="9dp"
+                android:src="@drawable/ic_switch_cam" />
 
-        <ImageButton
-            android:id="@+id/btnTorch"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginTop="10dp"
-            android:alpha="0.7"
-            android:background="@drawable/bg_circle_control"
-            android:contentDescription="Torch"
-            android:padding="10dp"
-            android:src="@drawable/ic_torch" />
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnStream"
+                android:layout_width="68dp"
+                android:layout_height="68dp"
+                android:layout_marginVertical="4dp"
+                android:background="@drawable/bg_btn_start"
+                android:text="@string/btn_start"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
-        <ImageButton
-            android:id="@+id/btnDimmer"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_circle_control"
-            android:contentDescription="Dimmer"
-            android:padding="10dp"
-            android:src="@drawable/ic_dimmer" />
+            <ImageButton
+                android:id="@+id/btnProCamera"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="@string/camera_pro_title"
+                android:padding="9dp"
+                android:src="@drawable/ic_pro_cam" />
 
-        <ImageButton
-            android:id="@+id/btnSettings"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_circle_control"
-            android:contentDescription="@string/settings_title"
-            android:padding="10dp"
-            android:src="@drawable/ic_settings" />
-    </LinearLayout>
+            <ImageButton
+                android:id="@+id/btnMuteAudio"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="Mute"
+                android:padding="9dp"
+                android:src="@drawable/ic_mic_on" />
 
-    <!-- Settings Overlay -->
+            <ImageButton
+                android:id="@+id/btnTorch"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:alpha="0.7"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="Torch"
+                android:padding="9dp"
+                android:src="@drawable/ic_torch" />
+
+            <ImageButton
+                android:id="@+id/btnDimmer"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="Dimmer"
+                android:padding="9dp"
+                android:src="@drawable/ic_dimmer" />
+
+            <ImageButton
+                android:id="@+id/btnSettings"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_circle_control"
+                android:contentDescription="@string/settings_title"
+                android:padding="9dp"
+                android:src="@drawable/ic_settings" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Pro Camera Controls Overlay -->
+    <FrameLayout
+        android:id="@+id/proCameraOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#88000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_margin="18dp">
+
+            <LinearLayout
+                android:id="@+id/proCameraPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_panel_dark"
+                android:clickable="true"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/camera_pro_title"
+                    android:textColor="@color/studio_text"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtZoomLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/label_zoom"
+                    android:textColor="@color/studio_text_muted"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/seekZoom"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/txtExposureLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/label_exposure"
+                        android:textColor="@color/studio_text_muted"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/switchAeLock"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="AE Lock"
+                        android:textColor="@color/studio_text"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <SeekBar
+                    android:id="@+id/seekExposure"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="50" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/label_wb"
+                    android:textColor="@color/studio_text_muted"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipWbGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:selectionRequired="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWbAuto"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Auto" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWbDay"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Daylight" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWbCloudy"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cloudy" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWbTungsten"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Tungsten" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWbLock"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="AWB Lock" />
+                </com.google.android.material.chip.ChipGroup>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/switchAutoFocus"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:checked="true"
+                        android:text="Auto Focus"
+                        android:textColor="@color/studio_text"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/switchEis"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:checked="true"
+                        android:text="@string/label_stabilization"
+                        android:textColor="@color/studio_text"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnCloseProCam"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="@color/chip_checked"
+                    android:text="@string/btn_close"
+                    android:textColor="#FFFFFF" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- Full Stream, Profiles, Diagnostics & Preferences Drawer -->
     <FrameLayout
         android:id="@+id/settingsOverlay"
         android:layout_width="0dp"
@@ -152,10 +434,10 @@
         app:layout_constraintTop_toTopOf="parent">
 
         <ScrollView
-            android:layout_width="460dp"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:layout_gravity="center"
-            android:layout_marginVertical="16dp">
+            android:layout_margin="16dp">
 
             <LinearLayout
                 android:id="@+id/settingsPanel"
@@ -165,28 +447,111 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="10dp"
-                    android:text="@string/settings_title"
-                    android:textColor="@color/studio_text"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
+                android:padding="16dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/settings_title"
+                        android:textColor="@color/studio_text"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnHistory"
+                        style="?attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:text="@string/btn_history"
+                        android:textColor="@color/chip_checked"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnHelp"
+                        style="?attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:text="@string/btn_help"
+                        android:textColor="@color/chip_checked"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Profiles Bar -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/label_profile"
+                    android:textColor="@color/studio_text_muted"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <Spinner
+                        android:id="@+id/spinnerProfiles"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_input_box"
+                        android:paddingHorizontal="8dp" />
+
+                    <Button
+                        android:id="@+id/btnNewProfile"
+                        style="?attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:text="+"
+                        android:textColor="@color/studio_text"
+                        android:textSize="18sp" />
+
+                    <Button
+                        android:id="@+id/btnDeleteProfile"
+                        style="?attr/borderlessButtonStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:text="×"
+                        android:textColor="@color/accent_live"
+                        android:textSize="18sp" />
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/editProfileName"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_input_box"
+                    android:hint="@string/hint_profile_name"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/studio_text"
+                    android:textColorHint="@color/studio_text_muted"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
                     android:orientation="horizontal">
 
                     <EditText
                         android:id="@+id/editHostIp"
                         android:layout_width="0dp"
-                        android:layout_height="42dp"
+                        android:layout_height="40dp"
                         android:layout_weight="2"
-                        android:background="@drawable/bg_pill_dark"
+                        android:background="@drawable/bg_input_box"
                         android:hint="@string/hint_host_ip"
                         android:inputType="text"
                         android:paddingHorizontal="12dp"
@@ -198,10 +563,10 @@
                     <EditText
                         android:id="@+id/editPort"
                         android:layout_width="0dp"
-                        android:layout_height="42dp"
+                        android:layout_height="40dp"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:background="@drawable/bg_pill_dark"
+                        android:background="@drawable/bg_input_box"
                         android:hint="@string/hint_port"
                         android:inputType="number"
                         android:paddingHorizontal="12dp"
@@ -211,10 +576,77 @@
                         android:textSize="13sp" />
                 </LinearLayout>
 
+                <EditText
+                    android:id="@+id/editPassphrase"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_input_box"
+                    android:hint="@string/hint_passphrase"
+                    android:inputType="textPassword"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/studio_text"
+                    android:textColorHint="@color/studio_text_muted"
+                    android:textSize="13sp" />
+
+                <!-- Pre-flight Connection & Mic Test -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnTestConnection"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:text="@string/btn_test_conn"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnTestMic"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/btn_test_mic"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <ProgressBar
+                    android:id="@+id/micLevelBar"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="8dp"
+                    android:layout_marginTop="4dp"
+                    android:max="100"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/testResultText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="@color/studio_text_muted"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/capabilityNoteText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/accent_connecting"
+                    android:textSize="11sp" />
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_res"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -251,7 +683,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_fps"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -262,6 +694,13 @@
                     android:layout_height="wrap_content"
                     app:selectionRequired="true"
                     app:singleSelection="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipFps24"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="24 fps" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chipFps30"
@@ -281,7 +720,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_codec"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -311,7 +750,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_bitrate"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -324,38 +763,45 @@
                     app:singleSelection="true">
 
                     <com.google.android.material.chip.Chip
+                        android:id="@+id/chipBit4"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="4M" />
+
+                    <com.google.android.material.chip.Chip
                         android:id="@+id/chipBit8"
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="8 Mbps" />
+                        android:text="8M" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chipBit12"
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="12 Mbps" />
+                        android:text="12M" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chipBit16"
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="16 Mbps" />
+                        android:text="16M" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chipBit24"
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="24 Mbps" />
+                        android:text="24M" />
                 </com.google.android.material.chip.ChipGroup>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_latency"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -387,12 +833,19 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="250 ms" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipLat500"
+                        style="@style/StudioChip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="500 ms" />
                 </com.google.android.material.chip.ChipGroup>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="@string/label_audio"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="12sp" />
@@ -409,22 +862,131 @@
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="فيديو فقط (OFF)" />
+                        android:text="Video Only (OFF)" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chipAudioOn"
                         style="@style/StudioChip"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="مع الصوت (ON)" />
+                        android:text="AAC Stereo (ON)" />
                 </com.google.android.material.chip.ChipGroup>
+
+                <!-- Theme & Language -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/label_theme"
+                            android:textColor="@color/studio_text_muted"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/chipThemeGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipThemeDark"
+                                style="@style/StudioChip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Dark" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipThemeLight"
+                                style="@style/StudioChip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Light" />
+                        </com.google.android.material.chip.ChipGroup>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/label_language"
+                            android:textColor="@color/studio_text_muted"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.chip.ChipGroup
+                            android:id="@+id/chipLangGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipLangAr"
+                                style="@style/StudioChip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="العربية" />
+
+                            <com.google.android.material.chip.Chip
+                                android:id="@+id/chipLangEn"
+                                style="@style/StudioChip"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="English" />
+                        </com.google.android.material.chip.ChipGroup>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Export / Import JSON -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnExportJson"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1"
+                        android:text="@string/btn_export"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/btnImportJson"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="@string/btn_import"
+                        android:textSize="11sp" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/obsGuideText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_pill_dark"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_input_box"
+                    android:fontFamily="monospace"
                     android:padding="10dp"
                     android:textColor="@color/studio_text_muted"
                     android:textSize="11sp" />
@@ -477,7 +1039,7 @@
             android:layout_gravity="center"
             android:gravity="center"
             android:text="@string/dimmer_hint"
-            android:textColor="#55FFFFFF"
+            android:textColor="#66FFFFFF"
             android:textSize="14sp" />
     </FrameLayout>
 

@@ -1,4 +1,4 @@
-package com.obscam.srt4k
+package com.obscam.srt4k.network
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -30,40 +30,13 @@ object ObsDiscovery {
   private const val OBS_WS_PORT = 4455
   private const val DISCOVER_PAYLOAD = "OBS4K_DISCOVER"
 
-  private data class LocalNetInfo(
+  data class LocalNetInfo(
     val ip: String,
     val broadcast: InetAddress?,
     val priority: Int
   )
 
-  suspend fun findObsHost(): DiscoveryResult = withContext(Dispatchers.IO) {
-    val nets = collectLocalInterfaces()
-    val localIps = nets.map { it.ip }
-
-    // Stage 1: Instant UDP broadcast to OBS 4K Cam Mac companion (< 700ms)
-    val udpHit = probeCompanionUdp(nets)
-    if (udpHit != null) {
-      return@withContext DiscoveryResult(
-        ip = udpHit.first,
-        port = udpHit.second,
-        hostName = udpHit.third,
-        viaCompanion = true,
-        localIps = localIps
-      )
-    }
-
-    // Stage 2: Parallel TCP probe on port 4455 (OBS WebSocket) across Hotspot/LAN /24 subnets
-    val obsIp = probeObsWebSocketSubnet(nets)
-    DiscoveryResult(
-      ip = obsIp,
-      port = null,
-      hostName = null,
-      viaCompanion = false,
-      localIps = localIps
-    )
-  }
-
-  private fun collectLocalInterfaces(): List<LocalNetInfo> {
+  fun collectLocalInterfaces(): List<LocalNetInfo> {
     val result = mutableListOf<LocalNetInfo>()
     val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull() ?: emptyList()
     for (iface in interfaces) {
@@ -85,6 +58,31 @@ object ObsDiscovery {
       }
     }
     return result.sortedBy { it.priority }
+  }
+
+  suspend fun findObsHost(): DiscoveryResult = withContext(Dispatchers.IO) {
+    val nets = collectLocalInterfaces()
+    val localIps = nets.map { it.ip }
+
+    val udpHit = probeCompanionUdp(nets)
+    if (udpHit != null) {
+      return@withContext DiscoveryResult(
+        ip = udpHit.first,
+        port = udpHit.second,
+        hostName = udpHit.third,
+        viaCompanion = true,
+        localIps = localIps
+      )
+    }
+
+    val obsIp = probeObsWebSocketSubnet(nets)
+    DiscoveryResult(
+      ip = obsIp,
+      port = null,
+      hostName = null,
+      viaCompanion = false,
+      localIps = localIps
+    )
   }
 
   private fun probeCompanionUdp(nets: List<LocalNetInfo>): Triple<String, Int, String>? {
@@ -127,7 +125,6 @@ object ObsDiscovery {
     val localIpSet = nets.map { it.ip }.toSet()
     val candidates = linkedSetOf<String>()
 
-    // Prioritize ARP neighbors if readable
     runCatching {
       val arpFile = File("/proc/net/arp")
       if (arpFile.canRead()) {
@@ -140,7 +137,6 @@ object ObsDiscovery {
       }
     }
 
-    // Add /24 hosts for every active local IPv4 interface
     for (net in nets) {
       val parts = net.ip.split(".")
       if (parts.size != 4) continue
@@ -165,7 +161,7 @@ object ObsDiscovery {
     results.firstOrNull { it != null }
   }
 
-  private fun isTcpPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean {
+  fun isTcpPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean {
     return runCatching {
       Socket().use { socket ->
         socket.connect(InetSocketAddress(ip, port), timeoutMs)
