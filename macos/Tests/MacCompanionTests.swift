@@ -18,13 +18,19 @@ struct MacCompanionTests {
         check(SrtUrlBuilder.isValidPort(9000), "Port 9000 valid")
         check(!SrtUrlBuilder.isValidPort(0), "Port 0 invalid")
         check(!SrtUrlBuilder.isValidPort(70000), "Port 70000 invalid")
+        check(SrtUrlBuilder.isValidLatencyMs(50), "Latency 50ms valid")
+        check(!SrtUrlBuilder.isValidLatencyMs(10), "Latency 10ms invalid")
         check(
             SrtUrlBuilder.listenerUrl(port: 9000, latencyMs: 50) == "srt://0.0.0.0:9000?mode=listener&latency=50000",
             "Listener URL formatting"
         )
         check(
-            SrtUrlBuilder.callerUrl(hostIp: "192.168.43.1", port: 9000) == "srt://192.168.43.1:9000",
-            "Caller URL formatting"
+            SrtUrlBuilder.listenerUrl(port: 0, latencyMs: 5) == "srt://0.0.0.0:9000?mode=listener&latency=50000",
+            "Listener URL falls back safely on invalid port/latency"
+        )
+        check(
+            SrtUrlBuilder.callerUrl(hostIp: " 192.168.43.1 ", port: 9000) == "srt://192.168.43.1:9000",
+            "Caller URL formatting trims whitespace"
         )
 
         // 2. DiscoveryProtocol tests

@@ -178,7 +178,6 @@ enum StreamConfigValidator {
     }
 
     static func buildSrtUrl(profile: StreamProfile, passphrase: String) -> URL? {
-        let latencyUs = profile.latencyMs * 1000
         let host = profile.srtMode == .listener ? "0.0.0.0" : profile.hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
         var components = URLComponents()
         components.scheme = "srt"
@@ -186,7 +185,7 @@ enum StreamConfigValidator {
         components.port = profile.port
         var items = [
             URLQueryItem(name: "mode", value: profile.srtMode.rawValue),
-            URLQueryItem(name: "latency", value: String(latencyUs))
+            URLQueryItem(name: "latency", value: String(profile.latencyMs))
         ]
         if (10...79).contains(passphrase.count) {
             items.append(URLQueryItem(name: "passphrase", value: passphrase))

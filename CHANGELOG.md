@@ -30,6 +30,13 @@ All notable changes to this project will be documented in this file.
   - Added full documentation suite (8 markdown docs).
 
 ### Fixed
+- **Pre-release Audit Fixes (8 bugs caught & resolved):**
+  - Android: Added required `?streamid=obscam` query parameter in `MainActivity.kt` / `StreamConfigValidator.buildAndroidSrtUrl` for `RootEncoder 2.8.2` `SrtClient` compatibility.
+  - Android: Updated `SrtClient.setPassphrase` and `MainActivity.kt` so clearing an SRT passphrase cleanly resets encryption to `EncryptionType.NONE`.
+  - Android: Updated `CapabilityInspector` to read `CameraManager.getCameraCharacteristics` directly before preview opens, and added dynamic FPS chip gating per resolution + WB chip sync.
+  - iOS: Fixed `StreamConfigValidator.buildSrtUrl` latency unit from microseconds to milliseconds (`SRTO_LATENCY` in `HaishinKit 2.3.3`).
+  - iOS: Fixed `@Sendable` actor isolation capture in `StreamManager.configureCaptureSession`, added real auto-reconnect on unexpected drop (`attemptAutoReconnect`), and dynamic FPS capability labeling.
+  - macOS: Added `deinit` and `NSApplication.willTerminateNotification` cleanup in `ObsCamMacApp.swift` and expanded `MacCompanionTests` to 16 tests.
 - Prevented selecting unsupported 4K/60fps combinations blindly without verifying sensor & encoder support.
 - Fixed macOS `OBS 4K Cam.app` Swift concurrency closure issue and added strict `codesign` verification.
 

@@ -616,6 +616,19 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     switchAeLock.isChecked = runCatching { srtCamera2.isExposureLockEnabled }.getOrDefault(false)
     switchAutoFocus.isChecked = runCatching { srtCamera2.isAutoFocusEnabled }.getOrDefault(true)
     switchEis.isChecked = activeProfile.stabilizationEnabled
+
+    val wbLocked = runCatching { srtCamera2.isWhiteBalanceLockEnabled }.getOrDefault(false)
+    val wbChipId = if (wbLocked) {
+      R.id.chipWbLock
+    } else {
+      when (runCatching { srtCamera2.whiteBalance }.getOrDefault(CameraCharacteristics.CONTROL_AWB_MODE_AUTO)) {
+        CameraCharacteristics.CONTROL_AWB_MODE_DAYLIGHT -> R.id.chipWbDay
+        CameraCharacteristics.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT -> R.id.chipWbCloudy
+        CameraCharacteristics.CONTROL_AWB_MODE_INCANDESCENT -> R.id.chipWbTungsten
+        else -> R.id.chipWbAuto
+      }
+    }
+    chipWbGroup.check(wbChipId)
   }
 
   private fun loadProfileIntoUi(profile: StreamProfile) {
@@ -680,9 +693,43 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     chipThemeGroup.check(if (repo.themeMode == ThemeMode.LIGHT) R.id.chipThemeLight else R.id.chipThemeDark)
     chipLangGroup.check(if (repo.appLanguage == AppLanguage.ENGLISH) R.id.chipLangEn else R.id.chipLangAr)
 
+    chipResGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+      val tier = when (checkedIds.firstOrNull()) {
+        R.id.chipRes1080 -> ResolutionTier.FHD_1080
+        R.id.chipRes720 -> ResolutionTier.HD_720
+        else -> ResolutionTier.UHD_4K
+      }
+      updateFpsChipsForTier(tier)
+    }
+
     applyCapabilityGatingToUi()
     updateObsGuideText()
     updateMuteButtonUi()
+  }
+
+  private fun updateFpsChipsForTier(tier: ResolutionTier) {
+    val caps = capabilities ?: return
+    val allowed = caps.supportedFpsFor(tier)
+    if (allowed.isEmpty()) return
+    chipFps24.isEnabled = 24 in allowed
+    chipFps30.isEnabled = 30 in allowed
+    chipFps60.isEnabled = 60 in allowed
+
+    val checkedFps = when (chipFpsGroup.checkedChipId) {
+      R.id.chipFps24 -> 24
+      R.id.chipFps60 -> 60
+      else -> 30
+    }
+    if (checkedFps !in allowed) {
+      val fallback = if (30 in allowed) 30 else allowed.max()
+      chipFpsGroup.check(
+        when (fallback) {
+          24 -> R.id.chipFps24
+          60 -> R.id.chipFps60
+          else -> R.id.chipFps30
+        }
+      )
+    }
   }
 
   private fun applyCapabilityGatingToUi() {
@@ -702,6 +749,13 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     chipRes720.isEnabled = ResolutionTier.HD_720 in caps.supportedResolutions
     chipCodecHevc.isEnabled = caps.supportsHevc
     chipCodecH264.isEnabled = caps.supportsH264
+
+    val selectedTier = when (chipResGroup.checkedChipId) {
+      R.id.chipRes1080 -> ResolutionTier.FHD_1080
+      R.id.chipRes720 -> ResolutionTier.HD_720
+      else -> ResolutionTier.UHD_4K
+    }
+    updateFpsChipsForTier(selectedTier)
 
     val notes = mutableListOf<String>()
     if (!chipRes4k.isEnabled) notes.add("4K unavailable on active sensor/encoder")
@@ -969,6 +1023,8 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     val passphrase = repo.getPassphrase(activeProfile.id)
     if (passphrase.length in 10..79) {
       runCatching { client.setPassphrase(passphrase, EncryptionType.AES128) }
+    } else {
+      runCatching { client.setPassphrase("", EncryptionType.NONE) }
     }
 
     val videoPrepared = srtCamera2.prepareVideo(
@@ -1000,7 +1056,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     btnStream.setBackgroundResource(R.drawable.bg_btn_stop)
     updateStatus(StatusTone.CONNECTING, getString(R.string.status_connecting_to, activeProfile.hostIp))
 
-    srtCamera2.startStream("srt://${activeProfile.hostIp}:${activeProfile.port}")
+    srtCamera2.startStream(StreamConfigValidator.buildAndroidSrtUrl(activeProfile.hostIp, activeProfile.port))
   }
 
   private fun stopStreaming(endReason: String = "Stopped") {
@@ -1046,6 +1102,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     val (w, h, fps) = resolveSafeVideoParams()
     val rotation = CameraHelper.getCameraOrientation(this)
     srtCamera2.startPreview(facing, w, h, fps, rotation)
+    refreshCapabilities()
     if (activeProfile.stabilizationEnabled) {
       runCatching { srtCamera2.enableVideoStabilization() }
     }

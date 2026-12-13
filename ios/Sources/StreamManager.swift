@@ -262,9 +262,10 @@ final class StreamManager: ObservableObject {
             return
         }
 
+        let stabilizationEnabled = activeProfile.stabilizationEnabled
         await mixer.configuration { session in
             for conn in session.connections where conn.isVideoStabilizationSupported {
-                conn.preferredVideoStabilizationMode = self.activeProfile.stabilizationEnabled ? .auto : .off
+                conn.preferredVideoStabilizationMode = stabilizationEnabled ? .auto : .off
             }
         }
 
@@ -687,6 +688,11 @@ final class StreamManager: ObservableObject {
                     self.durationText = String(format: "%02d:%02d:%02d", secs / 3600, (secs % 3600) / 60, secs % 60)
                 }
                 guard let conn = self.connection, self.isStreaming else { break }
+                let stillConnected = await conn.connected
+                if !stillConnected && !self.userStopped {
+                    await self.attemptAutoReconnect(resolution: resolution, fps: fps)
+                    break
+                }
                 if let perf = await conn.performanceData {
                     let delta = perf.byteSentTotal >= self.lastBytesSent ? (perf.byteSentTotal - self.lastBytesSent) : 0
                     self.lastBytesSent = perf.byteSentTotal
@@ -716,10 +722,85 @@ final class StreamManager: ObservableObject {
                         mbps,
                         self.activeProfile.codec.rawValue
                     )
-                    self.telemetryLine = "Loss:\(perf.pktSndLossTotal) • Drop:\(perf.pktSndDropTotal) • Retx:\(perf.pktRetransTotal) • Bat:\(self.batteryPercent)%"
+                    self.telemetryLine = "Loss:\(perf.pktSndLossTotal) • Drop:\(perf.pktSndDropTotal) • Re:\(self.reconnectCount) • Bat:\(self.batteryPercent)%"
                 }
             }
         }
+    }
+
+    private func attemptAutoReconnect(resolution: StreamResolution, fps: Int) async {
+        guard activeProfile.srtMode == .caller,
+              let srtUrl = StreamConfigValidator.buildSrtUrl(profile: activeProfile, passphrase: passphraseInput) else {
+            await stopStreaming(endReason: "Connection lost")
+            return
+        }
+
+        let maxRetries = 15
+        for attempt in 1...maxRetries {
+            if userStopped || Task.isCancelled { return }
+            reconnectCount += 1
+            isConnecting = true
+            isStreaming = false
+            quality = .poor
+            statusMessage = isArabic ? "إعادة الاتصال (\(attempt)/\(maxRetries))…" : "Reconnecting (\(attempt)/\(maxRetries))…"
+
+            if let oldStream = stream {
+                await mixer.removeOutput(oldStream)
+                await oldStream.close()
+            }
+            if let oldConn = connection {
+                await oldConn.close()
+            }
+
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if userStopped || Task.isCancelled { return }
+
+            let conn = SRTConnection()
+            let srtStream = SRTStream(connection: conn)
+            connection = conn
+            stream = srtStream
+
+            let profileLevel = activeProfile.codec == .hevc
+                ? (kVTProfileLevel_HEVC_Main_AutoLevel as String)
+                : (kVTProfileLevel_H264_High_AutoLevel as String)
+            let videoSettings = VideoCodecSettings(
+                videoSize: resolution.size,
+                bitRate: activeProfile.bitrateMbps * 1_000_000,
+                profileLevel: profileLevel,
+                scalingMode: .trim,
+                bitRateMode: .average,
+                maxKeyFrameIntervalDuration: 1,
+                allowFrameReordering: false,
+                isLowLatencyRateControlEnabled: true,
+                isHardwareAcceleratedEnabled: true,
+                expectedFrameRate: Double(fps),
+                codec: activeProfile.codec == .hevc ? .hevc : .h264
+            )
+
+            do {
+                await srtStream.setExpectedMedias(activeProfile.audioEnabled ? [.video, .audio] : [.video])
+                try await srtStream.setVideoSettings(videoSettings)
+                if activeProfile.audioEnabled {
+                    try await srtStream.setAudioSettings(AudioCodecSettings(bitRate: 128_000))
+                }
+                try await conn.connect(srtUrl)
+                await mixer.addOutput(srtStream)
+                await srtStream.publish()
+
+                isConnecting = false
+                isStreaming = true
+                quality = .good
+                statusMessage = "LIVE • \(Int(resolution.size.width))x\(Int(resolution.size.height)) \(activeProfile.codec.rawValue)"
+                startStatsLoop(resolution: resolution, fps: fps)
+                return
+            } catch {
+                continue
+            }
+        }
+
+        isError = true
+        await stopStreaming(endReason: "Reconnect exhausted")
+        statusMessage = isArabic ? "انقطع الاتصال وتعذرت الاستعادة" : "Disconnected after retries"
     }
 
     private func updateBatteryAndThermal() {

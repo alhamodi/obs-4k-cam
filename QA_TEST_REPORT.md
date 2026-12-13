@@ -10,10 +10,12 @@
 
 | الفئة | الأداة / الأمر المنفذ | النتيجة | التفاصيل |
 |---|---|---|---|
-| **macOS Unit Tests** | `macos/build/MacCompanionTests` | **PASS (13/13)** | اختبار `SrtUrlBuilder` و`DiscoveryProtocol` و`ObsAuthHelper` (SHA-256 Base64) و`MacNetworkHelper` و`PortChecker` |
+| **macOS Unit Tests** | `macos/build/MacCompanionTests` | **PASS (16/16)** | اختبار `SrtUrlBuilder` و`DiscoveryProtocol` و`ObsAuthHelper` (SHA-256 Base64) و`MacNetworkHelper` و`PortChecker` |
 | **macOS App Build** | `./macos/build_mac.sh` | **PASS** | إنتاج `OBS 4K Cam.app` (arm64، Swift 5، مرتبط بـ `Security` و`CryptoKit` و`CoreImage` و`SwiftUI`) |
 | **macOS Codesign** | `codesign --verify --deep --strict --verbose=2 "macos/build/OBS 4K Cam.app"` | **PASS** | `valid on disk` و`satisfies its Designated Requirement` (توقيع موضعي `ad-hoc`) |
-| **macOS DMG Verify** | `hdiutil verify "macos/build/OBS-4K-Cam-v2.0.0-macOS.dmg"` | **PASS** | `checksum ... is VALID` (الحجم `356,704` بايت، SHA-256: `e56afd088d56eada3a123b4a9ea08f48d3ea4875f960cc0ce439ff3710631204`) |
+| **macOS DMG Verify** | `hdiutil verify "macos/build/OBS-4K-Cam-v2.0.0-macOS.dmg"` | **PASS** | `checksum ... is VALID` (الحجم `356,704` بايت، SHA-256: `063db2ce8452c60b5190d64a7a86431d99e8e6b04adc8b4e540c4fe402f33329`) |
+| **macOS Live UDP & OBS WS** | تشغيل `OBS4KCam` + إرسال UDP `9001` + خادم OBS WebSocket v5 محلي | **PASS** | استجابة حية `OBS4K_HOST|...|9000` ونجاح `CreateInput` + `fetchStatus` + `SetInputSettings` بمصادقة SHA-256 |
+| **SRT Loopback & Bench** | `ffmpeg` (`libsrt` + `hevc_videotoolbox` + `aac`) على `1080p30/60` و`4K30/60` | **PASS / PARTIAL 4K60** | نجاح `1080p30` (`1.03x`), `1080p60` (`1.04x`), `4K30` (`1.03x`), وإعادة الاتصال على نفس المنفذ؛ `4K60` سجّل `0.821x` بتوليد CPU الاصطناعي |
 | **iOS Swift Syntax** | `swiftc -parse -swift-version 5 ios/Sources/*.swift` | **PASS** | جميع ملفات `ObsCamApp.swift`, `ContentView.swift`, `StreamManager.swift`, `StreamModels.swift`, `ObsDiscovery.swift`, `KeychainHelper.swift` سليمة نحوياً |
 | **Android XML Lint** | Python `xml.etree.ElementTree.parse` على `obscam/src/main/**/*.xml` | **PASS (27/27)** | التحقق من سلامة جميع ملفات Manifest وLayouts وValues وDrawables (`en` و`ar` و`night`) |
 | **CI/CD & Project YAML** | Python `yaml.safe_load` على `.github/workflows/build-all.yml` و`ios/project.yml` | **PASS (2/2)** | بنية YAML صحيحة بالكامل |

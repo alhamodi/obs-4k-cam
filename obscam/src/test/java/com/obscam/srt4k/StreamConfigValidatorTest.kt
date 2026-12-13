@@ -34,4 +34,12 @@ class StreamConfigValidatorTest {
     assertEquals("INVALID_BITRATE", StreamConfigValidator.validateConfig("192.168.1.10", 9000, 50, 100, "").errorCode)
     assertEquals("INVALID_PASSPHRASE_LENGTH", StreamConfigValidator.validateConfig("192.168.1.10", 9000, 50, 16, "short").errorCode)
   }
+
+  @Test
+  fun androidSrtUrlIncludesNonEmptyStreamId() {
+    assertEquals(
+      "srt://192.168.43.1:9000?streamid=obscam",
+      StreamConfigValidator.buildAndroidSrtUrl(" 192.168.43.1 ", 9000)
+    )
+  }
 }

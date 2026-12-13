@@ -154,6 +154,10 @@ class SrtClient(private val connectChecker: ConnectChecker) {
    */
   fun setPassphrase(passphrase: String, type: EncryptionType) {
     if (!isStreaming) {
+      if (passphrase.isEmpty() || type == EncryptionType.NONE) {
+        commandsManager.setPassphrase("", EncryptionType.NONE)
+        return
+      }
       if (passphrase.length !in 10..79) {
         throw IllegalArgumentException("passphrase must between 10 and 79 length")
       }

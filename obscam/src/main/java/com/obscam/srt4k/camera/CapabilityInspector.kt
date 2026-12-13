@@ -1,6 +1,7 @@
 package com.obscam.srt4k.camera
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -18,8 +19,8 @@ object CapabilityInspector {
 
   fun inspect(context: Context, camera: SrtCamera2, facing: CameraHelper.Facing): DeviceCapabilities {
     val camManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-    val hasCamera = runCatching { (camManager?.cameraIdList?.size ?: 0) > 0 }.getOrDefault(false)
-    if (!hasCamera) {
+    val cameraIds = runCatching { camManager?.cameraIdList ?: emptyArray() }.getOrDefault(emptyArray())
+    if (cameraIds.isEmpty()) {
       return DeviceCapabilities(
         hasCamera = false,
         supportedResolutions = emptySet(),
@@ -36,6 +37,18 @@ object CapabilityInspector {
         supportedAwbModes = emptyList()
       )
     }
+
+    val targetLensFacing = if (facing == CameraHelper.Facing.FRONT) {
+      CameraCharacteristics.LENS_FACING_FRONT
+    } else {
+      CameraCharacteristics.LENS_FACING_BACK
+    }
+    val chars = runCatching {
+      cameraIds.firstNotNullOfOrNull { id ->
+        val c = camManager?.getCameraCharacteristics(id)
+        if (c?.get(CameraCharacteristics.LENS_FACING) == targetLensFacing) c else null
+      } ?: camManager?.getCameraCharacteristics(cameraIds.first())
+    }.getOrNull()
 
     val sizes: List<Size> = runCatching {
       if (facing == CameraHelper.Facing.FRONT) camera.resolutionsFront else camera.resolutionsBack
@@ -55,12 +68,26 @@ object CapabilityInspector {
     }
 
     val zoomRange = runCatching { camera.zoomRange }.getOrNull()
+    val fallbackMaxZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      chars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper
+    } else {
+      chars?.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
+    } ?: 1f
     val minZoom = zoomRange?.lower ?: 1f
-    val maxZoom = zoomRange?.upper ?: 1f
-    val minExp = runCatching { camera.minExposure }.getOrDefault(0)
-    val maxExp = runCatching { camera.maxExposure }.getOrDefault(0)
-    val torch = runCatching { camera.isLanternSupported }.getOrDefault(false)
-    val awbModes = runCatching { camera.autoWhiteBalanceModesAvailable }.getOrDefault(emptyList())
+    val maxZoom = (zoomRange?.upper ?: fallbackMaxZoom).coerceAtLeast(1f)
+
+    val expRange = chars?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+    val minExp = runCatching { camera.minExposure }.getOrDefault(0).let {
+      if (it == 0 && expRange != null) expRange.lower else it
+    }
+    val maxExp = runCatching { camera.maxExposure }.getOrDefault(0).let {
+      if (it == 0 && expRange != null) expRange.upper else it
+    }
+    val torch = runCatching { camera.isLanternSupported }.getOrDefault(false) ||
+      (chars?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
+    val awbModes = runCatching { camera.autoWhiteBalanceModesAvailable }.getOrDefault(emptyList()).ifEmpty {
+      chars?.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList() ?: emptyList()
+    }
 
     return DeviceCapabilities(
       hasCamera = true,

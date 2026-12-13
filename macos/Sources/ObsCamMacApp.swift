@@ -41,6 +41,7 @@ final class MacCompanionViewModel: ObservableObject {
 
     private let responder = UdpDiscoveryResponder()
     private var timer: Timer?
+    private var terminateObserver: NSObjectProtocol?
 
     var themeMode: MacThemeMode {
         get { MacThemeMode(rawValue: themeModeRaw) ?? .dark }
@@ -74,6 +75,30 @@ final class MacCompanionViewModel: ObservableObject {
                 self?.refreshInterfaces()
             }
         }
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.cleanup()
+            }
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+        responder.stop()
+        if let obs = terminateObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func cleanup() {
+        timer?.invalidate()
+        timer = nil
+        responder.stop()
     }
 
     func refreshInterfaces() {

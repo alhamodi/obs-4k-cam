@@ -242,6 +242,9 @@ object StreamConfigValidator {
     return ValidationResult(true)
   }
 
+  fun buildAndroidSrtUrl(hostIp: String, port: Int): String =
+    "srt://${hostIp.trim()}:$port?streamid=obscam"
+
   fun evaluateConnectionQuality(
     isStreaming: Boolean,
     rttMicros: Int,

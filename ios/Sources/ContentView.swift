@@ -425,10 +425,12 @@ struct ContentView: View {
                     }
 
                     pickerRow(manager.isArabic ? "الإطارات" : "FPS") {
+                        let allowedFps = manager.capabilities.supportedFps(for: manager.activeProfile.resolution)
                         Picker("", selection: $manager.activeProfile.fps) {
-                            Text("24 fps").tag(24)
-                            Text("30 fps").tag(30)
-                            Text("60 fps").tag(60)
+                            ForEach([24, 30, 60], id: \.self) { rate in
+                                let ok = allowedFps.isEmpty || allowedFps.contains(rate)
+                                Text(ok ? "\(rate) fps" : "\(rate) (N/A)").tag(rate)
+                            }
                         }
                         .pickerStyle(.segmented)
                     }
