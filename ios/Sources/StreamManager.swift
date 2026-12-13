@@ -50,6 +50,7 @@ final class StreamManager: ObservableObject {
     @Published var diagnosticText: String = ""
     @Published var isError = false
     @Published var capabilityWarning: String? = nil
+    @Published var tallyState: String = "NONE"
 
     let mixer = MediaMixer()
     let previewView = MTHKView(frame: .zero)
@@ -57,7 +58,9 @@ final class StreamManager: ObservableObject {
     private var connection: SRTConnection?
     private var stream: SRTStream?
     private var statsTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
     private var micTestTask: Task<Void, Never>?
+    private var lastMeasuredMbps: Double = 0.0
     private var audioRecorder: AVAudioRecorder?
     private var lastBytesSent: UInt64 = 0
     private var lastLostPackets: Int32 = 0
@@ -84,6 +87,54 @@ final class StreamManager: ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         loadStorage()
         updateBatteryAndThermal()
+        startHeartbeatLoop()
+    }
+
+    deinit {
+        heartbeatTask?.cancel()
+        statsTask?.cancel()
+        micTestTask?.cancel()
+    }
+
+    private func startHeartbeatLoop() {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { break }
+                let host = self.activeProfile.hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !host.isEmpty else {
+                    self.tallyState = "NONE"
+                    continue
+                }
+                let devId = UIDevice.current.identifierForVendor?.uuidString.prefix(8).description ?? "ios-cam"
+                let devName = UIDevice.current.name
+                let res = self.resolveSupportedResolution()
+                let fps = self.resolveSupportedFps(for: res)
+                let state = self.isStreaming ? "LIVE" : (self.isConnecting ? "CONNECTING" : "IDLE")
+                let qualityLabel: String = switch self.quality {
+                case .excellent: "EXCELLENT"
+                case .good: "GOOD"
+                case .fair: "FAIR"
+                case .poor: "POOR"
+                case .offline: "OFFLINE"
+                }
+                let reply = await ObsDiscovery.sendCompanionHeartbeat(
+                    hostIp: host,
+                    deviceId: devId,
+                    deviceName: devName,
+                    state: state,
+                    srtPort: self.activeProfile.port,
+                    resolution: "\(Int(res.size.width))x\(Int(res.size.height))",
+                    fps: fps,
+                    mbps: self.isStreaming ? self.lastMeasuredMbps : 0.0,
+                    quality: qualityLabel,
+                    rttMs: 0,
+                    batteryPct: self.batteryPercent
+                )
+                self.tallyState = reply?.tally ?? "NONE"
+            }
+        }
     }
 
     // MARK: - Storage & Profiles
@@ -628,6 +679,7 @@ final class StreamManager: ObservableObject {
         isConnecting = false
         isStreaming = false
         quality = .offline
+        lastMeasuredMbps = 0.0
         durationText = "00:00:00"
 
         if wasLive, let start = streamStartDate {
@@ -697,6 +749,7 @@ final class StreamManager: ObservableObject {
                     let delta = perf.byteSentTotal >= self.lastBytesSent ? (perf.byteSentTotal - self.lastBytesSent) : 0
                     self.lastBytesSent = perf.byteSentTotal
                     let mbps = Double(delta * 8) / 1_000_000.0
+                    self.lastMeasuredMbps = mbps
                     self.bitrateSamples.append(mbps)
 
                     let lostDelta = max(0, perf.pktSndLossTotal - self.lastLostPackets)

@@ -89,6 +89,21 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
 
     var onClientPing: (@Sendable (String) -> Void)?
     var onBindStatus: (@Sendable (Bool, String?) -> Void)?
+    var onDeviceHeartbeat: (@Sendable (ConnectedDevice) -> Void)?
+
+    private var _tallyProvider: (@Sendable (ConnectedDevice) -> (TallyState, Bool, Bool))?
+    var tallyProvider: (@Sendable (ConnectedDevice) -> (TallyState, Bool, Bool))? {
+        get {
+            portLock.lock()
+            defer { portLock.unlock() }
+            return _tallyProvider
+        }
+        set {
+            portLock.lock()
+            _tallyProvider = newValue
+            portLock.unlock()
+        }
+    }
 
     func start() {
         queue.async { [weak self] in
@@ -156,7 +171,7 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
 
     private func handleIncomingPacket() {
         guard fd >= 0 else { return }
-        var buffer = [UInt8](repeating: 0, count: 512)
+        var buffer = [UInt8](repeating: 0, count: 1024)
         var sender = sockaddr_in()
         var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
 
@@ -169,25 +184,39 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
 
         let message = String(bytes: buffer.prefix(count), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard message == DiscoveryProtocol.discoverMessage else { return }
 
         var senderIpBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
         inet_ntop(AF_INET, &sender.sin_addr, &senderIpBuf, socklen_t(INET_ADDRSTRLEN))
         let senderIP = String(cString: senderIpBuf)
 
-        let hostIP = MacNetworkHelper.bestMatchingIP(forSenderIP: senderIP) ?? ""
-        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        let response = DiscoveryProtocol.formatReply(hostIp: hostIP, srtPort: srtPort, hostName: hostName)
-        let bytes = Array(response.utf8)
+        if message == DiscoveryProtocol.discoverMessage {
+            let hostIP = MacNetworkHelper.bestMatchingIP(forSenderIP: senderIP) ?? ""
+            let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+            let response = DiscoveryProtocol.formatReply(hostIp: hostIP, srtPort: srtPort, hostName: hostName)
+            sendReply(response, to: &sender, len: senderLen)
+            onClientPing?(senderIP)
+        } else if message.hasPrefix(HeartbeatProtocol.heartbeatPrefix),
+                  var device = HeartbeatProtocol.parseHeartbeat(message, senderIP: senderIP) {
+            let (tally, streaming, recording) = tallyProvider?(device) ?? (.none, false, false)
+            device.tally = tally
+            let reply = HeartbeatProtocol.formatTallyReply(
+                tally: tally,
+                obsStreaming: streaming,
+                obsRecording: recording
+            )
+            sendReply(reply, to: &sender, len: senderLen)
+            onDeviceHeartbeat?(device)
+        }
+    }
 
+    private func sendReply(_ text: String, to sender: inout sockaddr_in, len: socklen_t) {
+        let bytes = Array(text.utf8)
         _ = bytes.withUnsafeBytes { raw in
             withUnsafePointer(to: &sender) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    sendto(fd, raw.baseAddress, raw.count, 0, sa, senderLen)
+                    sendto(fd, raw.baseAddress, raw.count, 0, sa, len)
                 }
             }
         }
-
-        onClientPing?(senderIP)
     }
 }

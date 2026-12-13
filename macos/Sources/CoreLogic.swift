@@ -38,6 +38,127 @@ enum SrtUrlBuilder {
     }
 }
 
+enum TallyState: String, Codable, Hashable, Sendable {
+    case none = "NONE"
+    case preview = "PREVIEW"
+    case program = "PROGRAM"
+}
+
+struct ConnectedDevice: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let platform: String
+    let ip: String
+    let state: String
+    let srtPort: Int
+    let resolution: String
+    let fps: Int
+    let mbps: Double
+    let quality: String
+    let rttMs: Int
+    let batteryPct: Int
+    let lastSeen: Date
+    var tally: TallyState
+
+    var obsInputName: String {
+        srtPort == 9000 ? "OBS 4K Cam (SRT)" : "OBS 4K Cam - \(name) (SRT)"
+    }
+}
+
+struct StudioEvent: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let category: String
+    let message: String
+    let isError: Bool
+
+    init(id: UUID = UUID(), timestamp: Date = Date(), category: String, message: String, isError: Bool = false) {
+        self.id = id
+        self.timestamp = timestamp
+        self.category = category
+        self.message = message
+        self.isError = isError
+    }
+}
+
+enum HeartbeatProtocol {
+    static let heartbeatPrefix = "OBS4K_HEARTBEAT|"
+    static let tallyPrefix = "OBS4K_TALLY|"
+
+    static func parseHeartbeat(_ raw: String, senderIP: String, now: Date = Date()) -> ConnectedDevice? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(heartbeatPrefix) else { return nil }
+        let parts = trimmed.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 12,
+              !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let deviceId = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = parts[2].trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = rawName.isEmpty ? deviceId : rawName
+        let platform = parts[3].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Mobile" : parts[3]
+        let state = parts[4].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "IDLE" : parts[4]
+        let srtPort = Int(parts[5]) ?? 9000
+        guard SrtUrlBuilder.isValidPort(srtPort) else { return nil }
+        let resolution = parts[6].isEmpty ? "-" : parts[6]
+        let fps = Int(parts[7]) ?? 30
+        let mbps = Double(parts[8]) ?? 0.0
+        let quality = parts[9].isEmpty ? "OFFLINE" : parts[9]
+        let rttMs = Int(parts[10]) ?? 0
+        let batteryPct = min(100, max(0, Int(parts[11]) ?? 100))
+
+        return ConnectedDevice(
+            id: deviceId,
+            name: name,
+            platform: platform,
+            ip: senderIP,
+            state: state,
+            srtPort: srtPort,
+            resolution: resolution,
+            fps: fps,
+            mbps: mbps,
+            quality: quality,
+            rttMs: rttMs,
+            batteryPct: batteryPct,
+            lastSeen: now,
+            tally: .none
+        )
+    }
+
+    static func formatTallyReply(tally: TallyState, obsStreaming: Bool, obsRecording: Bool) -> String {
+        "\(tallyPrefix)\(tally.rawValue)|\(obsStreaming ? 1 : 0)|\(obsRecording ? 1 : 0)"
+    }
+
+    static func parseTallyReply(_ raw: String) -> (tally: TallyState, obsStreaming: Bool, obsRecording: Bool)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(tallyPrefix) else { return nil }
+        let parts = trimmed.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 4, let tally = TallyState(rawValue: parts[1]) else { return nil }
+        return (tally, parts[2] == "1", parts[3] == "1")
+    }
+}
+
+enum MultiCamPortAllocator {
+    static func nextAvailablePort(basePort: Int = 9000, usedPorts: Set<Int>) -> Int {
+        var candidate = (1024...65530).contains(basePort) ? basePort : 9000
+        while candidate <= 65530 {
+            if !usedPorts.contains(candidate) {
+                return candidate
+            }
+            candidate += 2
+        }
+        return 9000
+    }
+
+    static func pruneStaleDevices(
+        _ devices: [ConnectedDevice],
+        now: Date = Date(),
+        timeoutSeconds: TimeInterval = 10.0
+    ) -> [ConnectedDevice] {
+        devices.filter { now.timeIntervalSince($0.lastSeen) <= timeoutSeconds }
+    }
+}
+
 enum DiscoveryProtocol {
     static let discoverMessage = "OBS4K_DISCOVER"
     static let responsePrefix = "OBS4K_HOST|"

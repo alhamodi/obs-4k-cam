@@ -25,6 +25,10 @@ All notable changes to this project will be documented in this file.
   - Built-in OBS Studio setup guide and Exit Confirmation while live.
 - **macOS Companion v2.0.0:**
   - Added Diagnostics tab (real OBS version/scene/stream/record check, UDP port check, macOS Firewall check), OBS presets, Keychain password management, executable Swift unit tests (`MacCompanionTests.swift`), `codesign --verify`, and `.dmg` packaging.
+- **macOS Control Center v2.0.0 (Final Stage):**
+  - Upgraded macOS Companion (`macos/`) into a multi-camera Broadcast Control Center with real-time Connected Devices tracking via UDP `9001` (`OBS4K_HEARTBEAT`), bidirectional OBS Studio Tally (`PROGRAM` / `PREVIEW` / `NONE`) sent back to Android and iOS apps (`OBS4K_TALLY`), live OBS source preview thumbnails (`GetSourceScreenshot`), OBS Stream/Record controls, multi-cam SRT port allocation (`9000`, `9002`, ...), and a timestamped live Studio Event Log.
+  - Wired real UDP heartbeat & Tally reception into Android (`ObsDiscovery.kt`, `MainActivity.kt`, `HeartbeatProtocolTest.kt`) and iOS (`ObsDiscovery.swift`, `StreamManager.swift`, `ContentView.swift`).
+  - Added visual Mermaid architecture & sequence diagrams in `OBS_SETUP_GUIDE.md`, executable hardware runner `scripts/android_device_lab.sh`, and final `DEVICE_COMPATIBILITY_REPORT.md` & `PRODUCTION_READINESS.md`.
 - **CI/CD & Documentation:**
   - Upgraded `.github/workflows/build-all.yml` to run Android unit tests + lint, build APK + AAB, document iOS signing status clearly, build & test macOS `.app` + `.dmg`, and publish GitHub Releases on `v*` tags.
   - Added full documentation suite (8 markdown docs).

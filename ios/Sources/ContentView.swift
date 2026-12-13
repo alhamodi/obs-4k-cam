@@ -126,6 +126,14 @@ struct ContentView: View {
                 Text(manager.quality.label(arabic: manager.isArabic))
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(qualityColor)
+                if manager.tallyState == "PROGRAM" || manager.tallyState == "PREVIEW" {
+                    Text(manager.tallyState == "PROGRAM" ? "ON AIR" : "PREVIEW")
+                        .font(.system(size: 10, weight: .black))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(manager.tallyState == "PROGRAM" ? Color.red : Color.green, in: Capsule())
+                        .foregroundStyle(.white)
+                }
                 Text(manager.statusMessage)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white)

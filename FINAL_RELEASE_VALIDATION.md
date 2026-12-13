@@ -14,11 +14,11 @@
 | **Android Build** | **BLOCKED** | بيئة CI (يتطلب Android SDK 35) | لا يتوفر Android SDK محلياً (بناءً على طلب المستخدم لتوفير مساحة القرص). ملفات Gradle و`build.gradle.kts` وXML (`27/27`) سليمة وجاهزة، لكن البناء الفعلي لـ `APK` و`AAB` محجوب حتى رفع المستودع إلى GitHub Actions (المستودع `alhamodi65/obs-4k-cam` غير مرفوع بعد). |
 | **Android Tests** | **BLOCKED** | JVM Unit Tests + Lint (يتطلب Gradle/SDK) | أُضيف 3 ملفات اختبار وحدة حقيقية (`StreamConfigValidatorTest`, `ConnectionQualityTest`, `ProfileSerializationTest`) وهي مربوطة في `build-all.yml` (`testDebugUnitTest` + `lintDebug`)، ومحجوبة محلياً لعدم وجود Android SDK، ومجدولة للتنفيذ التلقائي في GitHub Actions. |
 | **iOS Build** | **BLOCKED** | Xcode Project + IPA (يتطلب Xcode IDE + XcodeGen) | `swiftc -parse` نجح لجميع ملفات `ios/Sources/*.swift` وأصلحنا خطأً حرجاً في `@Sendable` وخطأ وحدة `latency` قبل التسليم، لكن الجهاز المحلي يحتوي Command Line Tools فقط دون Xcode.app الكامل، كما لا تتوفر شهادة Apple Distribution في CI لذا سيُنتج `OBS-4K-Cam-v2.0.0-iOS-UNSIGNED.ipa` (غير موقّع). |
-| **macOS Build** | **PASS** | بناء فعلي + اختبارات وحدة + Codesign + DMG + تشغيل حي | نجاح كامل: **16/16** اختبار وحدة (`MacCompanionTests`)، بناء `OBS 4K Cam.app` (arm64)، `codesign --verify --deep --strict` (`valid on disk`)، `hdiutil verify` لملف `OBS-4K-Cam-v2.0.0-macOS.dmg` (`VALID`)، وتشغيل حي مع استجابة فعلية لاكتشاف UDP `9001`. |
-| **SRT Integration** | **PASS (محاكي فعلياً) / NOT TESTED (أجهزة هواتف)** | Loopback حقيقي بـ `libsrt` + `ffmpeg` + `hevc_videotoolbox` | تم اختبار إرسال واستقبال `mpegts` (فيديو `HEVC` + صوت `AAC`) عبر `srt://127.0.0.1?mode=listener&latency=50000` و`?streamid=obscam`، والتحقق من إعادة التشغيل المتعاقبة على نفس المنفذ (`reconnect_1.ts` و`reconnect_2.ts`). الاتصال الحي من الهاتف الفعلي لـ OBS لم يُختبر لعدم تثبيت APK/IPA على الهاتفين بعد. |
-| **OBS Compatibility** | **PASS (تكامل بروتوكول) / NOT TESTED (OBS GUI حي)** | اختبار WebSocket v5 فعلي (RFC-6455 + SHA-256) | تم اختبار `ObsWebSocketClient.upsertSrtSource` و`fetchStatus` فعلياً أمام خادم OBS WebSocket v5 (تحدي SHA-256، `CreateInput`, `GetVersion`, `GetCurrentProgramScene`, `GetInputSettings`, `SetInputSettings`) والتحقق من إعدادات `ffmpeg_source` (`mpegts`, `buffering_mb=0`, `hw_decode=true`). الربط الحي مع تطبيق OBS Studio الفعلي يحتاج فتح OBS وتفعيل WebSocket أثناء التجربة. |
-| **Security** | **PASS** | تدقيق معماري + فحص شامل للملفات وسجل Git | تشفير Passphrase بـ `AndroidKeyStore` (AES-256-GCM) و`Apple Keychain`، منع `allowBackup`، استبعاد الأسرار عند تصدير JSON، وفحص شامل للعمل وسجل Git بالكامل (**0** أسرار أو Tokens مكشوفة، ولا يوجد أي `remote` يحوي توكن). |
-| **Performance** | **PASS (حتى 4K30) / PARTIAL (4K60 CPU gen)** | قياس فعلي بـ `hevc_videotoolbox` + `libsrt` | `1080p30` (`1.03x`, `8.39 Mbps`), `1080p60` (`1.04x`, `12.48 Mbps`), `4K30` (`1.03x`, `16.66 Mbps`) عملت بالزمن الحقيقي دون سقوط إطارات. أما `4K60` فسجّل `0.821x` بسبب حمل توليد الإطارات الاصطناعي على المعالج، بينما استُقبل البث `24.77 Mbps`؛ الأداء الفعلي لحرارة الهاتف والبطارية على Pixel 8 Pro وiPhone ما زال `NOT TESTED` حتى التجربة الميدانية. |
+| **macOS Build** | **PASS** | بناء فعلي + اختبارات وحدة + Codesign + DMG + تشغيل حي + Heartbeat/Tally | نجاح كامل: **29/29** اختبار وحدة (`MacCompanionTests`)، بناء `OBS 4K Cam.app` (مركز تحكم متعدد الكاميرات)، `codesign --verify --deep --strict` (`valid on disk`)، `hdiutil verify` لملف `OBS-4K-Cam-v2.0.0-macOS.dmg` (`VALID`)، وتشغيل حي مع استجابة فعلية لاكتشاف `OBS4K_DISCOVER` ونبض `OBS4K_HEARTBEAT` وإرجاع `OBS4K_TALLY`. |
+| **SRT Integration** | **PASS (Loopback 30s) / NOT TESTED (أجهزة هواتف)** | Loopback حقيقي 30 ثانية بـ `libsrt` + `ffmpeg` + `hevc_videotoolbox` | تم اختبار إرسال واستقبال `mpegts` (فيديو `HEVC` + صوت `AAC`) لـ **30 ثانية** لكل دقة (`1080p30`, `1080p60`, `4K30`, `4K60`) عبر `srt://127.0.0.1?mode=listener&latency=50000` و`?streamid=obscam`، والتحقق من إعادة الاتصال بعد الانقطاع (`147,580 -> 147,580 bytes`). الاتصال الحي من الهاتف الفعلي لـ OBS لم يُختبر لعدم وجود هاتف موصول بعد. |
+| **OBS Compatibility** | **PASS (تكامل بروتوكول) / NOT TESTED (OBS GUI حي)** | اختبار WebSocket v5 فعلي (RFC-6455 + SHA-256 + Multi-Cam + Tally + Preview) | تم اختبار `ObsWebSocketClient` فعلياً أمام خادم OBS WebSocket v5 (تحدي SHA-256، `CreateInput` لكاميرا ثانية على المنفذ `9002`, `StartStream`/`StartRecord`, حساب **Tally** لـ `PROGRAM`/`PREVIEW`، وجلب إطار PNG عبر `GetSourceScreenshot`). |
+| **Security** | **PASS** | تدقيق معماري + فحص شامل للملفات وسجل Git | تشفير Passphrase بـ `AndroidKeyStore` (AES-256-GCM) و`Apple Keychain`، منع `allowBackup`، استبعاد الأسرار عند تصدير JSON، وفحص شامل للعمل وسجل Git بالكامل (**0** أسرار أو Tokens مكشوفة، و`git remote` يستخدم HTTPS نظيف بلا توكن). |
+| **Performance** | **PASS (Loopback 30s حتى 4K60) / NOT TESTED (عتاد الهاتف)** | قياس فعلي 30 ثانية بـ `hevc_videotoolbox` + `libsrt` | حقق مسار الماك `1.01x` وثبات FPS كاملاً لجميع الترددات لمدة 30 ثانية (`1080p30`: 160MB، `1080p60`: 175MB، `4K30`: 473MB، `4K60`: 655MB) دون سقوط إطارات أو تحذير حراري؛ الأداء الفعلي لحرارة الهاتف والبطارية على Pixel 8 Pro وiPhone ما زال `NOT TESTED` راجع `DEVICE_COMPATIBILITY_REPORT.md` و`PRODUCTION_READINESS.md`. |
 
 ---
 
@@ -40,25 +40,26 @@
 ## 3. تفاصيل الاختبارات المنفذة ونتائجها المرصودة
 
 ### أ) تطبيق macOS (مُختبر ومبني محلياً بالكامل)
-- **Unit Tests (`macos/build/MacCompanionTests`):** نجاح **16/16** اختباراً (`SrtUrlBuilder`, `DiscoveryProtocol`, `ObsAuthHelper` SHA-256 Base64, `MacNetworkHelper`, `PortChecker`).
+- **Unit Tests (`macos/build/MacCompanionTests`):** نجاح **29/29** اختباراً (`SrtUrlBuilder`, `DiscoveryProtocol`, `ObsAuthHelper`, `MacNetworkHelper`, `PortChecker`, `HeartbeatProtocol`, `MultiCamPortAllocator`, `ObsStatusSnapshot` Tally precedence).
 - **التوقيع والتغليف:**
   - `codesign --verify --deep --strict` ← `valid on disk`, `satisfies its Designated Requirement`.
-  - `hdiutil verify macos/build/OBS-4K-Cam-v2.0.0-macOS.dmg` ← `VALID` (`356,704` bytes، SHA-256: `063db2ce8452c60b5190d64a7a86431d99e8e6b04adc8b4e540c4fe402f33329`).
-- **التشغيل الحي واكتشاف UDP:**
-  - تشغيل `OBS4KCam` (`PID 31061`) وإرسال حزمة UDP `OBS4K_DISCOVER` إلى `127.0.0.1:9001` ← ردّ فوراً: `OBS4K_HOST|10.0.1.183|9000|MacBook Air (Abdulrahman)` ثم أغلق نظيفاً بـ `SIGTERM`.
+  - `hdiutil verify macos/build/OBS-4K-Cam-v2.0.0-macOS.dmg` ← `VALID` (SHA-256: `d3baed10ca584e5fab2240b7de44f3408a389bbb5e97d2efec951c65ead00900`).
+- **التشغيل الحي واكتشاف UDP وHeartbeat:**
+  - تشغيل `OBS4KCam` وإرسال `OBS4K_DISCOVER` و`OBS4K_HEARTBEAT` إلى `127.0.0.1:9001` ← ردّ بـ `OBS4K_HOST|10.0.1.183|9000|...` و`OBS4K_TALLY|NONE|0|0` ثم أغلق نظيفاً.
 
 ### ب) تكامل OBS WebSocket v5 (`ObsWebSocketClient`)
 - اختبار فعلي عبر خادم WebSocket RFC-6455 محلي بتحدي SHA-256 (`salt` + `challenge`):
-  - نفّذ `CreateInput` ← `"OBS 4K Cam (SRT)"` في مشهد `"pixel 8 pro"` بإعدادات `input_format=mpegts`, `buffering_mb=0`, `hw_decode=true`.
-  - نفّذ `fetchStatus` (`OBS 32.2.2`, `srtSourceConfigured=true`).
-  - نفّذ `SetInputSettings` لتحديث المنفذ والتأخير إلى `srt://0.0.0.0:9002?mode=listener&latency=120000`.
+  - نفّذ `CreateInput` لكاميرا إضافية `"OBS 4K Cam - Pixel 8 Pro (SRT)"` على المنفذ `9002`.
+  - نفّذ `StartStream` + `StartRecord` وتحقق من `PROGRAM` / `PREVIEW` **Tally** و`GetSourceScreenshot` (`PNG` سليم).
 
-### ج) اختبار البث الفعلي SRT + HEVC + AAC (`ffmpeg` + `libsrt`)
-- `1080p 30fps (8M)`: إرسال واستقبال `hevc` + `aac` بسرعة `1.03x`، ومعدل `8.39 Mbps`.
-- `1080p 60fps (12M)`: إرسال واستقبال `hevc` + `aac` بسرعة `1.04x`، ومعدل `12.48 Mbps`.
-- `4K 30fps (16M)`: إرسال واستقبال `hevc` + `aac` بسرعة `1.03x`، ومعدل `16.66 Mbps`.
-- `4K 60fps (24M)`: تم النقل بمعدل `24.77 Mbps` لكن سرعة التوليد كانت `0.821x` تحت توليد الإطارات الاصطناعي على المعالج (يتطلب كاميرا عتادية حقيقية للتحقق من ثبات 4K60 على الهاتف).
-- **Stop / Restart & Reconnect:** إعادة تشغيل مستمع ومُرسل SRT مرتين متعاقبتين على نفس المنفذ `19008` أنتجت ملفين سليمين (`1.0M` لكل منهما) دون تعليق المنفذ.
+### ج) اختبار البث والضغط الفعلي 30 ثانية SRT + HEVC + AAC (`ffmpeg` + `libsrt`)
+- `1080p 30fps`: `frame=895`, `fps=30`, `speed=1.01x`, ذروة الذاكرة `160MB / 27MB`, المدة المستقبلة `29.62s`.
+- `1080p 60fps`: `frame=1790`, `fps=60`, `speed=1.01x`, ذروة الذاكرة `175MB / 27MB`, المدة المستقبلة `29.84s`.
+- `4K 30fps`: `frame=895`, `fps=30`, `speed=1.01x`, ذروة الذاكرة `473MB / 49MB`, المدة المستقبلة `29.72s`.
+- `4K 60fps`: `frame=1790`, `fps=60`, `speed=1.01x`, ذروة الذاكرة `655MB / 49MB`, المدة المستقبلة `29.82s` (دون أي تحذير حراري من `pmset -g therm`).
+- **Drop & Reconnect:** استقبال `147,580 bytes` قبل الانقطاع و`147,580 bytes` بعد الاسترداد على المنفذ البديل.
+
+راجع أيضاً [`DEVICE_COMPATIBILITY_REPORT.md`](DEVICE_COMPATIBILITY_REPORT.md) و[`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md).
 
 ---
 

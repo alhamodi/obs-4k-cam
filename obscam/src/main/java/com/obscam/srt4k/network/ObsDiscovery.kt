@@ -15,6 +15,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.util.Locale
+
+data class CompanionTallyReply(
+  val tally: String,
+  val obsStreaming: Boolean,
+  val obsRecording: Boolean
+)
 
 data class DiscoveryResult(
   val ip: String?,
@@ -168,6 +175,81 @@ object ObsDiscovery {
         true
       }
     }.getOrDefault(false)
+  }
+
+  fun formatHeartbeat(
+    deviceId: String,
+    deviceName: String,
+    platform: String = "Android",
+    state: String,
+    srtPort: Int,
+    resolution: String,
+    fps: Int,
+    mbps: Double,
+    quality: String,
+    rttMs: Int,
+    batteryPct: Int
+  ): String {
+    val cleanId = deviceId.replace("|", "-").ifBlank { "android-cam" }
+    val cleanName = deviceName.replace("|", "-").ifBlank { "Android" }
+    val cleanMbps = String.format(Locale.US, "%.2f", mbps.coerceAtLeast(0.0))
+    return "OBS4K_HEARTBEAT|$cleanId|$cleanName|$platform|$state|$srtPort|$resolution|$fps|$cleanMbps|$quality|$rttMs|${batteryPct.coerceIn(0, 100)}"
+  }
+
+  fun parseTallyReply(raw: String): CompanionTallyReply? {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("OBS4K_TALLY|")) return null
+    val parts = trimmed.split("|")
+    if (parts.size < 4) return null
+    val tally = parts[1].uppercase(Locale.US)
+    if (tally != "NONE" && tally != "PREVIEW" && tally != "PROGRAM") return null
+    return CompanionTallyReply(
+      tally = tally,
+      obsStreaming = parts[2] == "1",
+      obsRecording = parts[3] == "1"
+    )
+  }
+
+  suspend fun sendCompanionHeartbeat(
+    hostIp: String,
+    deviceId: String,
+    deviceName: String,
+    state: String,
+    srtPort: Int,
+    resolution: String,
+    fps: Int,
+    mbps: Double,
+    quality: String,
+    rttMs: Int,
+    batteryPct: Int
+  ): CompanionTallyReply? = withContext(Dispatchers.IO) {
+    val targetIp = hostIp.trim()
+    if (targetIp.isBlank()) return@withContext null
+    runCatching {
+      DatagramSocket().use { socket ->
+        socket.soTimeout = 350
+        val payload = formatHeartbeat(
+          deviceId = deviceId,
+          deviceName = deviceName,
+          state = state,
+          srtPort = srtPort,
+          resolution = resolution,
+          fps = fps,
+          mbps = mbps,
+          quality = quality,
+          rttMs = rttMs,
+          batteryPct = batteryPct
+        ).toByteArray(Charsets.UTF_8)
+        val addr = InetAddress.getByName(targetIp)
+        socket.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_UDP_PORT))
+
+        val buffer = ByteArray(256)
+        val reply = DatagramPacket(buffer, buffer.size)
+        socket.receive(reply)
+        val text = String(reply.data, 0, reply.length, Charsets.UTF_8)
+        parseTallyReply(text)
+      }
+    }.getOrNull()
   }
 
   private fun isValidIpv4(ip: String): Boolean {

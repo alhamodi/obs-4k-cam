@@ -19,6 +19,7 @@ swiftc -O -parse-as-library \
   -framework CryptoKit \
   "$ROOT_DIR/Sources/CoreLogic.swift" \
   "$ROOT_DIR/Sources/UdpDiscoveryResponder.swift" \
+  "$ROOT_DIR/Sources/ObsWebSocketClient.swift" \
   "$ROOT_DIR/Tests/MacCompanionTests.swift" \
   -o "$TEST_BIN"
 "$TEST_BIN"

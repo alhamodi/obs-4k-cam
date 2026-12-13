@@ -1,6 +1,12 @@
 import Darwin
 import Foundation
 
+struct CompanionTallyReply: Sendable {
+    let tally: String
+    let obsStreaming: Bool
+    let obsRecording: Bool
+}
+
 struct DiscoveryResult: Sendable {
     let ip: String?
     let port: Int?
@@ -58,6 +64,80 @@ enum ObsDiscovery {
                 hostName: nil,
                 viaCompanion: false,
                 localIps: localIps
+            )
+        }.value
+    }
+
+    static func sendCompanionHeartbeat(
+        hostIp: String,
+        deviceId: String,
+        deviceName: String,
+        state: String,
+        srtPort: Int,
+        resolution: String,
+        fps: Int,
+        mbps: Double,
+        quality: String,
+        rttMs: Int,
+        batteryPct: Int
+    ) async -> CompanionTallyReply? {
+        let trimmed = hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, (1...65535).contains(srtPort) else { return nil }
+        return await Task.detached(priority: .utility) {
+            let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+
+            var tv = timeval(tv_sec: 0, tv_usec: 350_000)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+            var dst = sockaddr_in()
+            dst.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            dst.sin_family = sa_family_t(AF_INET)
+            dst.sin_port = discoveryUdpPort.bigEndian
+            guard inet_pton(AF_INET, trimmed, &dst.sin_addr) == 1 else { return nil }
+
+            let cleanId = deviceId.replacingOccurrences(of: "|", with: "-")
+            let cleanName = deviceName.replacingOccurrences(of: "|", with: "-")
+            let packet = String(
+                format: "OBS4K_HEARTBEAT|%@|%@|iOS|%@|%d|%@|%d|%.2f|%@|%d|%d",
+                cleanId.isEmpty ? "ios-cam" : cleanId,
+                cleanName.isEmpty ? "iPhone" : cleanName,
+                state,
+                srtPort,
+                resolution,
+                fps,
+                max(0.0, mbps),
+                quality,
+                rttMs,
+                min(100, max(0, batteryPct))
+            )
+            let bytes = Array(packet.utf8)
+            _ = bytes.withUnsafeBytes { raw in
+                withUnsafePointer(to: &dst) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        sendto(fd, raw.baseAddress, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+
+            var buf = [UInt8](repeating: 0, count: 256)
+            var sender = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = withUnsafeMutablePointer(to: &sender) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    recvfrom(fd, &buf, buf.count, 0, sa, &senderLen)
+                }
+            }
+            guard n > 0, let reply = String(bytes: buf.prefix(n), encoding: .utf8) else { return nil }
+            let parts = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "|", omittingEmptySubsequences: false)
+                .map(String.init)
+            guard parts.count >= 4, parts[0] == "OBS4K_TALLY" else { return nil }
+            return CompanionTallyReply(
+                tally: parts[1],
+                obsStreaming: parts[2] == "1",
+                obsRecording: parts[3] == "1"
             )
         }.value
     }

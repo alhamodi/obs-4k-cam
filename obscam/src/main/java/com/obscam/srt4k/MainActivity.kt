@@ -67,6 +67,7 @@ import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.library.srt.SrtCamera2
 import com.pedro.library.view.OpenGlView
 import com.pedro.srt.srt.packets.control.handshake.EncryptionType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -173,6 +174,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
   private var isTestingMic = false
   private var isSpinnerProgrammatic = false
   private var telemetryJob: Job? = null
+  private var telemetryTickCount = 0
+  private var currentTallyState = "NONE"
+  private var lastQualityForHeartbeat = ConnectionQuality.OFFLINE
+  private var lastRttMsForHeartbeat = 0
 
   private enum class StatusTone { IDLE, CONNECTING, LIVE, ERROR }
 
@@ -1163,11 +1168,72 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
       }
       telemetryText.text =
         "RTT:${rttMs}ms • Loss:$totalLost • Drop:$totalDropped • Re:$reconnectCount • $audioTag • ${health.batteryPercent}% ${String.format(Locale.US, "%.0f°C", health.temperatureC)}"
+      lastQualityForHeartbeat = quality
+      lastRttMsForHeartbeat = rttMs
     } else {
       updateQualityUi(ConnectionQuality.OFFLINE)
+      lastQualityForHeartbeat = ConnectionQuality.OFFLINE
+      lastRttMsForHeartbeat = 0
       val audioTag = if (activeProfile.audioEnabled) "Audio:ON" else "Audio:OFF"
       telemetryText.text =
         "RTT:- • $audioTag • Bat:${health.batteryPercent}% ${String.format(Locale.US, "%.0f°C", health.temperatureC)}"
+    }
+
+    telemetryTickCount++
+    if (telemetryTickCount % 2 == 0) {
+      sendHeartbeatIfHostConfigured(health.batteryPercent, isLive)
+    }
+  }
+
+  @SuppressLint("HardwareIds")
+  private fun sendHeartbeatIfHostConfigured(batteryPercent: Int, isLive: Boolean) {
+    val hostIp = activeProfile.hostIp.trim()
+    if (!StreamConfigValidator.isValidHost(hostIp)) {
+      currentTallyState = "NONE"
+      return
+    }
+    val deviceId = runCatching {
+      val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
+      "${android.os.Build.MODEL.replace(" ", "_")}-${androidId.take(6)}"
+    }.getOrDefault("android-cam")
+    val deviceName = android.os.Build.MODEL.ifBlank { "Android" }
+    val state = if (isLive) "LIVE" else "IDLE"
+    val resLabel = "${activeWidth}x${activeHeight}"
+    val fpsVal = if (isLive && currentFps > 0) currentFps else activeFps
+    val mbps = latestBitrateBps / 1_000_000.0
+    val port = activeProfile.port
+    val qualityName = lastQualityForHeartbeat.name
+    val rtt = lastRttMsForHeartbeat
+
+    lifecycleScope.launch(Dispatchers.IO) {
+      val reply = ObsDiscovery.sendCompanionHeartbeat(
+        hostIp = hostIp,
+        deviceId = deviceId,
+        deviceName = deviceName,
+        state = state,
+        srtPort = port,
+        resolution = resLabel,
+        fps = fpsVal,
+        mbps = mbps,
+        quality = qualityName,
+        rttMs = rtt,
+        batteryPct = batteryPercent
+      )
+      launch(Dispatchers.Main) {
+        val newTally = reply?.tally ?: "NONE"
+        if (newTally != currentTallyState) {
+          currentTallyState = newTally
+          if (isLive) {
+            val base = "LIVE • ${activeWidth}x${activeHeight}"
+            val tagged = when (newTally) {
+              "PROGRAM" -> "[ON AIR] $base"
+              "PREVIEW" -> "[PREVIEW] $base"
+              else -> base
+            }
+            updateStatus(StatusTone.LIVE, tagged)
+          }
+        }
+      }
     }
   }
 
