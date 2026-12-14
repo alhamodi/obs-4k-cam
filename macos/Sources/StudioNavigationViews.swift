@@ -218,11 +218,40 @@ struct ProductionStudioView: View {
         }
     }
 
+    private var previewMonitorSlot: CameraSlot? {
+        vm.slots.first(where: { $0.tally == .preview }) ?? vm.selectedSlot ?? vm.slots.first
+    }
+
+    private var programMonitorSlot: CameraSlot? {
+        vm.slots.first(where: { $0.tally == .program }) ?? vm.slots.first(where: { $0.connectionState == .live })
+    }
+
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
+            // Dual ATEM-Style Preview & Program Monitors
+            HStack(spacing: 12) {
+                BroadcastMonitorBanner(
+                    title: "PREVIEW",
+                    accent: StudioPalette.previewGreen,
+                    slot: previewMonitorSlot,
+                    sceneName: vm.obsStudioState?.snapshot.previewScene ?? (vm.isArabic ? "اختر كاميرا" : "Select Camera"),
+                    image: previewMonitorSlot.flatMap { previewManager.liveFrames[$0.id] },
+                    arabic: vm.isArabic
+                )
+                BroadcastMonitorBanner(
+                    title: "PROGRAM • ON AIR",
+                    accent: StudioPalette.programRed,
+                    slot: programMonitorSlot,
+                    sceneName: vm.obsStudioState?.snapshot.activeScene ?? (vm.isArabic ? "OBS غير متصل" : "OBS Offline"),
+                    image: programMonitorSlot.flatMap { previewManager.liveFrames[$0.id] },
+                    arabic: vm.isArabic
+                )
+            }
+            .frame(height: 152)
+
             // Wall Mode Bar
             HStack {
-                Text(vm.isArabic ? "جدار معاينة الكاميرات" : "Live Camera Wall")
+                Text(vm.isArabic ? "شاشات المعاينة المتعددة (Multiview)" : "Multiview Camera Wall")
                     .font(.headline)
                 Spacer()
                 Picker("", selection: $vm.wallMode) {
@@ -337,8 +366,16 @@ struct BroadcastCameraTile: View {
                 }
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
 
-                // Telemetry Strip
+                // Telemetry + Audio Meter + OBS Verification Strip
                 HStack(spacing: 8) {
+                    if let obsTel = slot.obsTelemetry, obsTel.isReceivingVideo {
+                        Text("OBS \(obsTel.isReceivingAudio ? "V+A" : "VID") LIVE")
+                            .font(.system(size: 9.5, weight: .black, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(StudioPalette.previewGreen.opacity(0.24), in: Capsule())
+                            .foregroundStyle(StudioPalette.previewGreen)
+                    }
                     if let ws = slot.webrtcStats, slot.transportType == .webrtc {
                         MetricChipView(label: "WebRTC", value: "\(ws.width)x\(ws.height)@\(ws.fps)")
                         MetricChipView(label: "RATE", value: "\(ws.bitrateKbps)k")
@@ -351,14 +388,28 @@ struct BroadcastCameraTile: View {
                         MetricChipView(label: "PORT", value: ":\(slot.srtPort)")
                         MetricChipView(label: "DEC FPS", value: String(format: "%.1f", slot.diagnostics.decodedFps))
                     }
+
+                    // Inline Live Audio Meter Bar
+                    let level = max(slot.obsTelemetry?.audioLevel ?? 0, slot.audio.isMuted ? 0 : 0.15)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.primary.opacity(0.1))
+                        .frame(width: 44, height: 8)
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(slot.audio.isMuted ? Color.gray : StudioPalette.previewGreen)
+                                .frame(width: max(3, 44 * min(1.0, CGFloat(level))))
+                        }
+
                     Spacer()
-                    Button(slot.diagnostics.decoderStatus == "Running"
-                           ? (arabic ? "إيقاف الاستقبال" : "Stop Ingest")
-                           : (arabic ? "فتح الاستقبال" : "Start Ingest")) {
-                        onToggleReceiver()
+                    if slot.transportType == .srt {
+                        Button(slot.diagnostics.decoderStatus == "Running"
+                               ? (arabic ? "إيقاف الاستقبال" : "Stop Ingest")
+                               : (arabic ? "فتح الاستقبال" : "Start Ingest")) {
+                            onToggleReceiver()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
 
                     Button("PRV") { onPreview() }
                         .buttonStyle(.bordered)
@@ -523,6 +574,62 @@ struct BroadcastProductionSwitcher: View {
                     .disabled(!obsConnected)
                     .keyboardShortcut("t", modifiers: .command)
                 }
+            }
+        }
+    }
+}
+
+struct BroadcastMonitorBanner: View {
+    let title: String
+    let accent: Color
+    let slot: CameraSlot?
+    let sceneName: String
+    let image: NSImage?
+    let arabic: Bool
+
+    var body: some View {
+        StudioCard(borderColor: accent, borderWidth: 2) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.black.opacity(0.9))
+                    if let image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        VStack(spacing: 4) {
+                            Image(systemName: slot?.connectionState == .live ? "waveform" : "video.slash")
+                                .font(.title3)
+                                .foregroundStyle(accent)
+                            Text(slot.map { "CAM \($0.slotNumber) • \($0.customName)" } ?? (arabic ? "فارغ" : "Empty"))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                    }
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .frame(maxHeight: 124)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .black, design: .monospaced))
+                        .foregroundStyle(accent)
+                    Text(sceneName)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if let obsTel = slot?.obsTelemetry, obsTel.isReceivingVideo {
+                        Text("OBS: \(obsTel.width)x\(obsTel.height)@\(obsTel.fps) • Audio \(obsTel.isReceivingAudio ? "OK" : "Silent")")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(StudioPalette.previewGreen)
+                    } else if let s = slot {
+                        Text("\(s.transportType.rawValue) • \(s.connectionState.rawValue.uppercased())")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
             }
         }
     }
@@ -1217,6 +1324,39 @@ struct SettingsWorkspaceView: View {
                             }
                             .labelsHidden()
                             .frame(width: 120)
+                        }
+                    }
+                }
+
+                StudioCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(vm.isArabic ? "خادم الإشارات السحابي (Production Signaling + TURN)" : "Cloud Production Signaling & TURN Server")
+                                .font(.headline)
+                            Spacer()
+                            Text(vm.pairingManager.turnConfigured ? "TURN Active" : (vm.pairingManager.isUsingCloudBackend ? "Cloud HTTPS" : "Local Mode"))
+                                .font(.caption.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(vm.pairingManager.isUsingCloudBackend ? StudioPalette.previewGreen.opacity(0.22) : StudioPalette.warningAmber.opacity(0.22), in: Capsule())
+                        }
+                        TextField(vm.isArabic ? "رابط الخادم السحابي (مثال: https://obs-4k-cam-signaling.fly.dev)" : "Cloud URL (e.g. https://obs-4k-cam-signaling.fly.dev)", text: $vm.cloudUrlInput)
+                            .textFieldStyle(.roundedBorder)
+                        SecureField(vm.isArabic ? "رمز إدارة الاستوديو (STUDIO_ADMIN_TOKEN - يُحفظ في Keychain)" : "Studio Admin Token (stored securely in macOS Keychain)", text: $vm.cloudApiKeyInput)
+                            .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 10) {
+                            Button(vm.isArabic ? "حفظ واتصال" : "Save & Connect") {
+                                vm.saveCloudSignalingSettings()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button(vm.isArabic ? "مسح / الوضع المحلي" : "Use Local Hub", role: .destructive) {
+                                vm.clearCloudSignalingSettings()
+                            }
+                            if let notice = vm.cloudSettingsNotice {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

@@ -2,7 +2,7 @@ name: Build & Release OBS 4K Cam
 
 on:
   push:
-    branches: [ main, v3.2-universal-connect ]
+    branches: [ main, v3.2-universal-connect, v4.0-zero-install ]
     tags:
       - 'v*'
   pull_request:
@@ -15,6 +15,36 @@ permissions:
   id-token: write
 
 jobs:
+  security-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Secret & Credential Leak Scan
+        run: |
+          if grep -rnE "ghp_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|BEGIN (RSA |EC )?PRIVATE KEY" .github web macos/Sources macos/Tests ios obscam deploy; then
+            echo "::error::Potential secret or private key detected in repository"
+            exit 1
+          fi
+          echo "Secret scan clean."
+
+      - name: Python Signaling, TURN & Security Suite
+        run: |
+          python3 -m py_compile web/server/signaling_server.py
+          python3 web/server/test_signaling.py
+
+      - name: Validate Cloud Deployment Blueprints
+        run: |
+          python3 -c '
+          import yaml, json
+          yaml.safe_load(open("deploy/render.yaml"))
+          yaml.safe_load(open("deploy/docker-compose.yml"))
+          json.load(open("deploy/railway.json"))
+          assert "FROM python:" in open("deploy/Dockerfile").read()
+          assert "internal_port = 9440" in open("deploy/fly.toml")
+          print("CLOUD_CONFIGS_VALID")
+          '
+
   build-android:
     runs-on: ubuntu-latest
     steps:
@@ -60,13 +90,12 @@ jobs:
         run: |
           mkdir -p dist-android
           ./gradlew :obscam:assembleDebug :obscam:assembleRelease :obscam:bundleRelease --no-daemon
-          cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-v3.2.0-Android-debug.apk
+          cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-v4.0.0-Android-debug.apk
           cp obscam/build/outputs/bundle/release/obscam-release.aab dist-android/OBS-4K-Cam-Android.aab
           if [ -n "$ANDROID_KEYSTORE_PATH" ]; then
             cp obscam/build/outputs/apk/release/obscam-release.apk dist-android/OBS-4K-Cam-Android.apk
             echo "STATUS: SIGNED release APK (keystore configured) + debug APK + release AAB" > dist-android/ANDROID_SIGNING_STATUS.txt
           else
-            # Release unsigned APKs are rejected by Android PackageInstaller; distribute installable debug-signed APK alongside AAB.
             cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-Android.apk
             printf '%s\n' \
               'STATUS: OBS-4K-Cam-Android.apk uses the standard Android debug signing key so it can be installed directly via APK sideload without failing PackageInstaller verification.' \
@@ -118,13 +147,13 @@ jobs:
           fi
           mkdir -p ../dist-ios
           printf '%s\n' \
-            'OBS 4K Cam v3.2.0 - iOS Distribution Status' \
+            'OBS 4K Cam v4.0.0 - iOS Distribution Status' \
             '-------------------------------------------' \
             'iOS native binary compiled & verified cleanly in Xcode, but an UNSIGNED IPA is NOT installable on standard consumer iOS devices and is therefore NOT attached as a Release IPA.' \
             'To obtain a consumer-installable signed IPA / TestFlight build:' \
             '1. Run .github/workflows/ios-testflight.yml after adding Apple Developer signing secrets (APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APP_STORE_CONNECT_API_KEY_JSON), OR' \
             '2. Open ios/Obs4KCam.xcodeproj in Xcode on a Mac and run directly to your iPhone with your Apple ID / Team.' \
-            'Meanwhile, any iPhone can connect immediately with zero installation by scanning the macOS QR Code in Safari (Instant Web Camera PWA via WebRTC).' \
+            'Zero-Install Option: iPhone users can scan the OBS 4K Cam QR code directly in Safari without installing any iOS app.' \
             > ../dist-ios/IOS_SIGNING_STATUS.txt
           (cd ../dist-ios && shasum -a 256 * > SHA256SUMS-ios.txt)
 
@@ -147,7 +176,7 @@ jobs:
           codesign --verify --deep --strict "macos/build/OBS 4K Cam.app"
           mkdir -p dist-macos
           cp macos/build/OBS-4K-Cam-macOS.dmg dist-macos/
-          cp macos/build/OBS-4K-Cam-v3.2.0-macOS.dmg dist-macos/
+          cp macos/build/OBS-4K-Cam-v4.0.0-macOS.dmg dist-macos/
           (cd macos/build && zip -r ../../dist-macos/OBS-4K-Cam-macOS.app.zip "OBS 4K Cam.app")
           (cd dist-macos && shasum -a 256 * > SHA256SUMS-macos.txt)
 
@@ -162,31 +191,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test Python Signaling & Security Suite
-        run: |
-          python3 -m py_compile web/server/signaling_server.py
-          python3 web/server/test_signaling.py
-
       - name: Stage & Upload PWA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OBS-4K-Cam-PWA
           path: web/pwa/
 
-      - name: Upload GitHub Pages Bundle
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v3.2-universal-connect' || startsWith(github.ref, 'refs/tags/v')
+      - name: Upload GitHub Pages Bundle (Static Preview Mirror)
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v4.0-zero-install' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-pages-artifact@v3
         with:
           path: web/pwa
 
-      - name: Deploy PWA to GitHub Pages
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v3.2-universal-connect' || startsWith(github.ref, 'refs/tags/v')
+      - name: Deploy Static PWA Mirror to GitHub Pages
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v4.0-zero-install' || startsWith(github.ref, 'refs/tags/v')
         continue-on-error: true
-        id: deployment
         uses: actions/deploy-pages@v4
 
   release:
-    needs: [build-android, build-ios, build-macos, build-pwa]
+    needs: [security-and-tests, build-android, build-ios, build-macos, build-pwa]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

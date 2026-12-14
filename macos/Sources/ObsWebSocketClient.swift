@@ -378,6 +378,7 @@ enum ObsWebSocketClient {
     static func addOrUpdateWebRtcCamera(
         sceneName: String,
         inputName: String,
+        previousInputName: String? = nil,
         receiverUrl: String,
         width: Int = 1920,
         height: Int = 1080,
@@ -402,6 +403,14 @@ enum ObsWebSocketClient {
             "restart_when_active": false
         ]
 
+        // If the camera was renamed after initial creation, rename/update existing input cleanly instead of duplicating.
+        if let prev = previousInputName, !prev.isEmpty, prev != inputName {
+            let prevCheck = try await sendRequest(task: task, type: "GetInputSettings", data: ["inputName": prev], id: "wprev-1")
+            if ((prevCheck["requestStatus"] as? [String: Any])?["result"] as? Bool) == true {
+                _ = try? await sendRequest(task: task, type: "SetInputName", data: ["inputName": prev, "newInputName": inputName], id: "wren-1")
+            }
+        }
+
         let checkResp = try await sendRequest(
             task: task,
             type: "GetInputSettings",
@@ -422,7 +431,7 @@ enum ObsWebSocketClient {
                 id: "wupd-1"
             )
             try assertSuccess(upd)
-            try await ensureSceneItemAttachedAndEnabled(task: task, sceneName: sceneName, sourceName: inputName)
+            try await ensureSceneItemAttachedAndEnabled(task: task, sceneName: sceneName, sourceName: inputName, fitToCanvas: true)
         } else {
             let crt = try await sendRequest(
                 task: task,
@@ -437,6 +446,7 @@ enum ObsWebSocketClient {
                 id: "wcrt-1"
             )
             try assertSuccess(crt)
+            try await ensureSceneItemAttachedAndEnabled(task: task, sceneName: sceneName, sourceName: inputName, fitToCanvas: true)
         }
 
         return try await verifyCameraSourceInternal(
@@ -449,7 +459,8 @@ enum ObsWebSocketClient {
     private static func ensureSceneItemAttachedAndEnabled(
         task: URLSessionWebSocketTask,
         sceneName: String,
-        sourceName: String
+        sourceName: String,
+        fitToCanvas: Bool = false
     ) async throws {
         let listResp = try await sendRequest(
             task: task,
@@ -458,9 +469,12 @@ enum ObsWebSocketClient {
             id: "items-attach-1"
         )
         let items = ((listResp["responseData"] as? [String: Any])?["sceneItems"] as? [[String: Any]]) ?? []
+        var targetItemId: Int? = nil
         if let existing = items.first(where: { ($0["sourceName"] as? String) == sourceName }) {
+            let itemId = existing["sceneItemId"] as? Int
+            targetItemId = itemId
             let enabled = (existing["sceneItemEnabled"] as? Bool) ?? true
-            if !enabled, let itemId = existing["sceneItemId"] as? Int {
+            if !enabled, let itemId {
                 _ = try? await sendRequest(
                     task: task,
                     type: "SetSceneItemEnabled",
@@ -484,6 +498,26 @@ enum ObsWebSocketClient {
                 id: "create-item-1"
             )
             try assertSuccess(createItemResp)
+            targetItemId = (createItemResp["responseData"] as? [String: Any])?["sceneItemId"] as? Int
+        }
+        if fitToCanvas, let itemId = targetItemId {
+            _ = try? await sendRequest(
+                task: task,
+                type: "SetSceneItemTransform",
+                data: [
+                    "sceneName": sceneName,
+                    "sceneItemId": itemId,
+                    "sceneItemTransform": [
+                        "boundsType": "OBS_BOUNDS_SCALE_INNER",
+                        "boundsWidth": 1920.0,
+                        "boundsHeight": 1080.0,
+                        "boundsAlignment": 0,
+                        "positionX": 0.0,
+                        "positionY": 0.0
+                    ]
+                ],
+                id: "fit-item-1"
+            )
         }
     }
 

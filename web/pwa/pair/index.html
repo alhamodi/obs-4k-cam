@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
-  <title>OBS 4K Cam — Connect</title>
+  <title>OBS 4K Cam v4.0 — Connect</title>
   <link rel="manifest" href="../manifest.json" />
   <meta name="theme-color" content="#0b0f15" />
   <link rel="stylesheet" href="./styles.css" />
@@ -16,6 +16,7 @@
         <div id="camMetaText" style="font-size:11px;color:#9ca3af;">CAM 1 • Checking pairing token…</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
+        <span id="qualityPill" class="pill hidden">QUALITY</span>
         <span id="statusPill" class="pill">IDLE</span>
         <button id="langToggleBtn" class="ctrl" style="width:auto;padding:5px 9px;font-size:11px;">EN</button>
       </div>
@@ -23,6 +24,7 @@
 
     <div id="previewBox" class="preview-box">
       <video id="localVideo" autoplay playsinline muted></video>
+      <div id="actualBadge" class="actual-badge hidden">0x0</div>
       <div id="permissionOverlay" class="overlay-prompt">
         <div style="font-size:20px;font-weight:800;" id="promptTitle">جاهز لتوصيل الكاميرا</div>
         <div id="promptDesc" style="font-size:13px;color:#9ca3af;line-height:1.5;">
@@ -41,11 +43,17 @@
         <span id="ttlText">TTL: --:--</span>
       </div>
 
+      <div class="audio-row">
+        <span id="gainLabel" style="font-size:11px;font-weight:700;min-width:68px;">Gain 100%</span>
+        <input id="gainSlider" type="range" min="0" max="200" value="100" />
+        <div class="meter-track"><div id="audioMeterFill" class="meter-fill"></div></div>
+      </div>
+
       <div class="grid">
         <select id="resSelect">
           <option value="1280x720">720p HD</option>
           <option value="1920x1080" selected>1080p Full HD</option>
-          <option value="3840x2160">4K UHD (Device Permitting)</option>
+          <option value="3840x2160">4K UHD (If Supported)</option>
         </select>
         <select id="fpsSelect">
           <option value="24">24 fps</option>
@@ -57,7 +65,7 @@
         </select>
         <div style="display:flex;gap:6px;">
           <button id="switchCamBtn" class="ctrl" disabled>تبديل الكاميرا</button>
-          <button id="muteBtn" class="ctrl" disabled>كتم الصوت</button>
+          <button id="muteBtn" class="ctrl" disabled>كتم</button>
           <button id="torchBtn" class="ctrl hidden">فلاش</button>
         </div>
       </div>

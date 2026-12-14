@@ -7,24 +7,62 @@ final class UniversalPairingManager: ObservableObject {
     @Published var tunnelHttpsUrl: String? = nil
     @Published var tunnelStatusText: String = "Local Server Only"
     @Published var hubError: String? = nil
+    @Published var turnConfigured: Bool = false
+    @Published var cloudBackendUrl: String = UserDefaults.standard.string(forKey: "cloudSignalingUrl") ?? "" {
+        didSet {
+            UserDefaults.standard.set(cloudBackendUrl, forKey: "cloudSignalingUrl")
+        }
+    }
     @Published var activeSessions: [PairingSessionInfo] = []
 
     private var serverProcess: Process?
     private var tunnelProcess: Process?
     private var adminToken: String = ""
+    private var cloudApiKey: String = KeychainStore.loadCloudApiKey()
     private var stdoutPipe: Pipe?
     private var tunnelStderrPipe: Pipe?
     private let localhostSession: URLSession
+    private let cloudSession: URLSession
 
     init() {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]
-        self.localhostSession = URLSession(configuration: cfg)
+        let localCfg = URLSessionConfiguration.ephemeral
+        localCfg.connectionProxyDictionary = [:]
+        localCfg.timeoutIntervalForRequest = 8
+        self.localhostSession = URLSession(configuration: localCfg)
+
+        let cloudCfg = URLSessionConfiguration.ephemeral
+        cloudCfg.timeoutIntervalForRequest = 10
+        self.cloudSession = URLSession(configuration: cloudCfg)
     }
 
     deinit {
         serverProcess?.terminate()
         tunnelProcess?.terminate()
+    }
+
+    var normalizedCloudBaseUrl: String? {
+        let raw = cloudBackendUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://") else {
+            return nil
+        }
+        return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+    }
+
+    var isUsingCloudBackend: Bool {
+        normalizedCloudBaseUrl != nil && !cloudApiKey.isEmpty
+    }
+
+    func updateCloudCredentials(url: String, apiKey: String) {
+        cloudBackendUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        cloudApiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = KeychainStore.saveCloudApiKey(cloudApiKey)
+        if let base = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
+            tunnelStatusText = "Cloud Signaling: \(base)"
+        }
+    }
+
+    func savedCloudApiKey() -> String {
+        cloudApiKey
     }
 
     func stopHub() {
@@ -40,6 +78,10 @@ final class UniversalPairingManager: ObservableObject {
     }
 
     func startHubIfNeeded() async {
+        if let base = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
+            await checkCloudHealth(base: base)
+            return
+        }
         if isHubRunning && serverProcess?.isRunning == true { return }
         guard let pythonPath = resolvePythonPath(), let scriptPath = resolveSignalingScriptPath() else {
             hubError = "Python 3 or signaling_server.py not found"
@@ -99,15 +141,36 @@ final class UniversalPairingManager: ObservableObject {
         }
     }
 
+    private func checkCloudHealth(base: String) async {
+        guard let url = URL(string: "\(base)/healthz") else { return }
+        do {
+            let (data, resp) = try await cloudSession.data(from: url)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (obj["ok"] as? Bool) == true {
+                isHubRunning = true
+                hubError = nil
+                turnConfigured = (obj["turnConfigured"] as? Bool) ?? false
+                tunnelStatusText = turnConfigured
+                    ? "Cloud HTTPS + TURN Active: \(base)"
+                    : "Cloud HTTPS Active (STUN): \(base)"
+            } else {
+                hubError = "Cloud signaling /healthz returned non-200"
+            }
+        } catch {
+            hubError = "Cloud signaling unreachable: \(error.localizedDescription)"
+        }
+    }
+
     private func startCloudflaredTunnelIfAvailable(port: Int) {
         guard tunnelProcess?.isRunning != true else { return }
         let candidates = ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"]
         guard let cfPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            tunnelStatusText = "Local HTTP (Install cloudflared for public HTTPS QR)"
+            tunnelStatusText = "Local HTTP Only (Install cloudflared or configure Cloud URL)"
             return
         }
 
-        tunnelStatusText = "Starting HTTPS Tunnel…"
+        tunnelStatusText = "Starting Cloudflare Quick Tunnel…"
         let tp = Process()
         tp.executableURL = URL(fileURLWithPath: cfPath)
         tp.arguments = ["tunnel", "--url", "http://127.0.0.1:\(port)", "--no-autoupdate"]
@@ -119,11 +182,16 @@ final class UniversalPairingManager: ObservableObject {
         errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
             guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8) else { return }
-            if let range = text.range(of: #"https://[a-zA-Z0-9-]+\.trycloudflare\.com"#, options: .regularExpression) {
-                let urlStr = String(text[range])
+            if let urlStr = CloudflareTunnelUrlParser.extractQuickTunnelOrigin(from: text) {
                 Task { @MainActor in
                     self?.tunnelHttpsUrl = urlStr
                     self?.tunnelStatusText = "HTTPS Live: \(urlStr)"
+                }
+            } else if text.contains("failed to request quick Tunnel") || text.contains("x509:") {
+                Task { @MainActor in
+                    if self?.tunnelHttpsUrl == nil {
+                        self?.tunnelStatusText = "Tunnel Blocked (Local HTTP / Cloud URL Recommended)"
+                    }
                 }
             }
         }
@@ -133,6 +201,14 @@ final class UniversalPairingManager: ObservableObject {
         try? tp.run()
     }
 
+    private func activeApiEndpointAndAuth() -> (base: String, auth: String, session: URLSession)? {
+        if let cloud = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
+            return (cloud, cloudApiKey, cloudSession)
+        }
+        guard isHubRunning, !adminToken.isEmpty else { return nil }
+        return ("http://127.0.0.1:\(localPort)", adminToken, localhostSession)
+    }
+
     func createPairingSession(
         forSlot slot: CameraSlot,
         studioName: String = "OBS 4K Cam Studio",
@@ -140,17 +216,17 @@ final class UniversalPairingManager: ObservableObject {
         ttlSeconds: Int = 300
     ) async throws -> PairingSessionInfo {
         await startHubIfNeeded()
-        guard isHubRunning, !adminToken.isEmpty else {
+        guard let ctx = activeApiEndpointAndAuth() else {
             throw NSError(domain: "UniversalPairing", code: -1, userInfo: [NSLocalizedDescriptionKey: hubError ?? "Signaling server unavailable"])
         }
 
-        guard let url = URL(string: "http://127.0.0.1:\(localPort)/api/sessions") else {
+        guard let url = URL(string: "\(ctx.base)/api/sessions") else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(adminToken, forHTTPHeaderField: "X-Studio-Auth")
+        req.setValue(ctx.auth, forHTTPHeaderField: "X-Studio-Auth")
         let body: [String: Any] = [
             "slotId": slot.id,
             "slotNumber": slot.slotNumber,
@@ -162,7 +238,7 @@ final class UniversalPairingManager: ObservableObject {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, resp) = try await localhostSession.data(for: req)
+        let (data, resp) = try await ctx.session.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 201 else {
             throw NSError(domain: "UniversalPairing", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to create QR pairing session"])
         }
@@ -171,17 +247,20 @@ final class UniversalPairingManager: ObservableObject {
             throw NSError(domain: "UniversalPairing", code: -3, userInfo: [NSLocalizedDescriptionKey: "Invalid pairing response"])
         }
 
-        let localBase = "http://127.0.0.1:\(localPort)"
         let lanIp = hostIp.isEmpty ? "127.0.0.1" : hostIp
-        let localPairUrl = "http://\(lanIp):\(localPort)/pair/\(token)"
+        let localPairUrl = isUsingCloudBackend
+            ? "\(ctx.base)/pair/\(token)"
+            : "http://\(lanIp):\(localPort)/pair/\(token)"
         let publicPairUrl: String
-        if let tunnel = tunnelHttpsUrl, !tunnel.isEmpty {
+        if let cloud = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
+            publicPairUrl = "\(cloud)/pair/\(token)"
+        } else if let tunnel = tunnelHttpsUrl, !tunnel.isEmpty {
             publicPairUrl = "\(tunnel)/pair/\(token)"
         } else {
-            // Hosted GitHub Pages HTTPS UI fallback pointing to LAN/signaling endpoint or Native SRT QR
-            publicPairUrl = "https://alhamodi.github.io/obs-4k-cam/pair/?token=\(token)&signal=\(localPairUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
+            publicPairUrl = localPairUrl
         }
 
+        let receiverBase = ctx.base
         let expiresSec = json["expiresInSeconds"] as? Int ?? ttlSeconds
         let info = PairingSessionInfo(
             token: token,
@@ -191,13 +270,14 @@ final class UniversalPairingManager: ObservableObject {
             publicPairUrl: publicPairUrl,
             localPairUrl: localPairUrl,
             srtDeepLink: (json["srtDeepLink"] as? String) ?? "obs4kcam://pair?host=\(lanIp)&port=\(slot.srtPort)&name=\(slot.customName)&token=\(token)",
-            receiverStudioUrl: "\(localBase)/receiver.html?token=\(token)&role=studio&peerId=wall-\(slot.id)",
-            receiverObsUrl: "\(localBase)/receiver.html?token=\(token)&role=obs&peerId=obs-\(slot.id)",
+            receiverStudioUrl: "\(receiverBase)/receiver.html?token=\(token)&role=studio&peerId=wall-\(slot.id)",
+            receiverObsUrl: "\(receiverBase)/receiver.html?token=\(token)&role=obs&peerId=obs-\(slot.id)",
             expiresAt: Date().addingTimeInterval(TimeInterval(expiresSec)),
             status: (json["status"] as? String) ?? "waiting",
             phoneConnected: false,
             phoneDeviceName: nil,
-            transport: .webrtc
+            transport: .webrtc,
+            obsTelemetry: nil
         )
         activeSessions.removeAll { $0.slotId == slot.id }
         activeSessions.insert(info, at: 0)
@@ -205,25 +285,25 @@ final class UniversalPairingManager: ObservableObject {
     }
 
     func revokeSession(token: String) async {
-        guard isHubRunning, !adminToken.isEmpty,
-              let url = URL(string: "http://127.0.0.1:\(localPort)/api/sessions/\(token)/revoke") else {
+        guard let ctx = activeApiEndpointAndAuth(),
+              let url = URL(string: "\(ctx.base)/api/sessions/\(token)/revoke") else {
             return
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue(adminToken, forHTTPHeaderField: "X-Studio-Auth")
-        _ = try? await localhostSession.data(for: req)
+        req.setValue(ctx.auth, forHTTPHeaderField: "X-Studio-Auth")
+        _ = try? await ctx.session.data(for: req)
         activeSessions.removeAll { $0.token == token }
     }
 
     func pollSessionStates() async {
-        guard isHubRunning, !adminToken.isEmpty,
-              let url = URL(string: "http://127.0.0.1:\(localPort)/api/sessions") else {
+        guard let ctx = activeApiEndpointAndAuth(),
+              let url = URL(string: "\(ctx.base)/api/sessions") else {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue(adminToken, forHTTPHeaderField: "X-Studio-Auth")
-        guard let (data, _) = try? await localhostSession.data(for: req),
+        req.setValue(ctx.auth, forHTTPHeaderField: "X-Studio-Auth")
+        guard let (data, _) = try? await ctx.session.data(for: req),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = json["sessions"] as? [[String: Any]] else {
             return
@@ -235,6 +315,21 @@ final class UniversalPairingManager: ObservableObject {
             activeSessions[idx].status = (item["status"] as? String) ?? activeSessions[idx].status
             activeSessions[idx].phoneConnected = (item["phoneConnected"] as? Bool) ?? false
             activeSessions[idx].phoneDeviceName = item["phoneDeviceName"] as? String
+            if let obsObj = item["obsTelemetry"] as? [String: Any] {
+                activeSessions[idx].obsTelemetry = ObsReceiverTelemetry(
+                    framesDecoded: obsObj["framesDecoded"] as? Int ?? 0,
+                    audioPacketsReceived: obsObj["audioPacketsReceived"] as? Int ?? 0,
+                    audioLevel: obsObj["audioLevel"] as? Double ?? 0.0,
+                    width: obsObj["width"] as? Int ?? 0,
+                    height: obsObj["height"] as? Int ?? 0,
+                    fps: obsObj["fps"] as? Int ?? 0,
+                    bitrateKbps: obsObj["bitrateKbps"] as? Int ?? 0,
+                    rttMs: obsObj["rttMs"] as? Int ?? 0,
+                    packetLoss: obsObj["packetLoss"] as? Int ?? 0,
+                    connectionState: obsObj["connectionState"] as? String ?? "new",
+                    updatedAt: Date()
+                )
+            }
         }
     }
 

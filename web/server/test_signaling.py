@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 import base64
+import hashlib
+import hmac
 import json
-import os
 import secrets
 import socket
 import struct
@@ -19,9 +20,9 @@ def http_req(url, method="GET", headers=None, body=None):
         req.data = json.dumps(body).encode("utf-8")
     try:
         with opener.open(req, timeout=4) as r:
-            return r.status, r.read().decode("utf-8")
+            return r.status, r.read().decode("utf-8"), dict(r.headers)
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode("utf-8")
+        return e.code, e.read().decode("utf-8"), dict(e.headers)
 
 
 def open_ws(port: int, path: str):
@@ -83,36 +84,64 @@ def ws_send(sock: socket.socket, obj: dict):
 
 
 def main():
-    httpd, hub, port = start_server(port=0, max_reqs_per_min=55)
+    turn_secret = "test_turn_shared_secret_value"
+    httpd, hub, port = start_server(
+        port=0,
+        max_reqs_per_min=90,
+        ice_override={
+            "stun_urls": "stun:stun.l.google.com:19302",
+            "turn_urls": "turn:turn.example.org:3478?transport=udp,turns:turn.example.org:5349?transport=tcp",
+            "turn_shared_secret": turn_secret,
+        },
+    )
     base = f"http://127.0.0.1:{port}"
     try:
-        # 1. Admin auth enforcement
-        code, _ = http_req(f"{base}/api/sessions", method="POST", body={})
+        # 1. Healthz + TURN status + CORS preflight
+        code, hbody, _ = http_req(f"{base}/healthz")
+        assert code == 200
+        hjson = json.loads(hbody)
+        assert hjson["ok"] is True and hjson["version"] == "4.0.0" and hjson["turnConfigured"] is True
+        code, _, ohdrs = http_req(f"{base}/api/sessions", method="OPTIONS")
+        assert code == 204 and "Access-Control-Allow-Origin" in ohdrs
+
+        # 2. Admin auth enforcement
+        code, _, _ = http_req(f"{base}/api/sessions", method="POST", body={})
         assert code == 401, f"Expected 401, got {code}"
 
-        # 2. Session creation
-        code, txt = http_req(
+        # 3. Session creation + HMAC TURN config verification
+        code, txt, _ = http_req(
             f"{base}/api/sessions",
             method="POST",
             headers={"Content-Type": "application/json", "X-Studio-Auth": hub.admin_token},
-            body={"slotId": "cam-1", "slotNumber": 1, "cameraName": "Pixel 8 Pro", "studioName": "Studio A", "srtHost": "10.0.1.183", "srtPort": 9000, "ttlSeconds": 180},
+            body={"slotId": "cam-1", "slotNumber": 1, "cameraName": "iPhone", "studioName": "Studio A", "srtHost": "10.0.1.183", "srtPort": 9000, "ttlSeconds": 180},
         )
-        assert code == 201, f"Expected 201, got {code}"
-        created = json.loads(txt)
-        token = created["token"]
+        assert code == 201
+        token = json.loads(txt)["token"]
         assert len(token) >= 24
 
-        # 3. Pair info + PWA page
-        code, ptxt = http_req(f"{base}/api/pair-info/{token}")
+        code, ice_txt, _ = http_req(f"{base}/api/ice-config?token={token}")
         assert code == 200
+        ice = json.loads(ice_txt)
+        assert ice["turnConfigured"] is True
+        turn_entry = next(s for s in ice["iceServers"] if "credential" in s)
+        expected_cred = base64.b64encode(hmac.new(turn_secret.encode("utf-8"), turn_entry["username"].encode("utf-8"), hashlib.sha1).digest()).decode("ascii")
+        assert hmac.compare_digest(turn_entry["credential"], expected_cred), "TURN HMAC mismatch"
+
+        # 4. Pair info + PWA page + zero admin token leak
+        code, ptxt, _ = http_req(f"{base}/api/pair-info/{token}")
+        assert code == 200 and hub.admin_token not in ptxt
         info = json.loads(ptxt)
-        assert info["cameraName"] == "Pixel 8 Pro"
+        assert info["cameraName"] == "iPhone"
         assert info["srtDeepLink"].startswith("obs4kcam://pair?")
 
-        code, htxt = http_req(f"{base}/pair/{token}")
+        code, htxt, _ = http_req(f"{base}/pair/{token}")
         assert code == 200 and "START CAMERA" in htxt
+        code, jstxt, jshdrs = http_req(f"{base}/pair/app.js")
+        assert code == 200 and "javascript" in jshdrs.get("Content-Type", "").lower() and "acquireMedia" in jstxt
+        code, csstxt, csshdrs = http_req(f"{base}/pair/styles.css")
+        assert code == 200 and "text/css" in csshdrs.get("Content-Type", "").lower() and ".preview-box" in csstxt
 
-        # 4. Multi-peer WebSocket signaling (Studio + OBS + Phone)
+        # 5. Multi-peer WebSocket signaling + receiver telemetry
         s_sock, s_rem = open_ws(port, f"/ws/signal?token={token}&role=studio&peerId=wall-cam-1")
         s_box = [s_rem]
         assert ws_recv(s_sock, s_box)[1]["type"] == "welcome"
@@ -121,41 +150,82 @@ def main():
         o_box = [o_rem]
         assert ws_recv(o_sock, o_box)[1]["type"] == "welcome"
 
-        p_sock, p_rem = open_ws(port, f"/ws/signal?token={token}&role=phone&deviceId=dev1&deviceName=Pixel")
+        p_sock, p_rem = open_ws(port, f"/ws/signal?token={token}&role=phone&deviceId=dev1&deviceName=iPhone%2015")
         p_box = [p_rem]
         assert ws_recv(p_sock, p_box)[1]["type"] == "welcome"
         pj1 = ws_recv(p_sock, p_box)[1]["peerId"]
         pj2 = ws_recv(p_sock, p_box)[1]["peerId"]
         assert {pj1, pj2} == {"wall-cam-1", "obs-cam-1"}
 
-        # Wait for phone peer-joined notification on OBS viewer, then targeted WebRTC SDP Offer Phone -> OBS
         pj_kind, pj_obs = ws_recv(o_sock, o_box)
         assert pj_kind == "TEXT" and pj_obs["type"] == "peer-joined" and pj_obs["role"] == "phone"
         ws_send(p_sock, {"type": "offer", "toPeerId": "obs-cam-1", "sdp": {"type": "offer", "sdp": "v=0"}})
         t_kind, obs_msg = ws_recv(o_sock, o_box)
         assert t_kind == "TEXT" and obs_msg["type"] == "offer" and obs_msg["sdp"]["sdp"] == "v=0"
 
-        # Unauthorized 2nd phone rejected with 4003
+        # Send OBS receiver telemetry back to hub and verify via authenticated /api/sessions
+        ws_send(o_sock, {
+            "type": "receiver-telemetry",
+            "framesDecoded": 144,
+            "audioPacketsReceived": 210,
+            "audioLevel": 0.42,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "bitrateKbps": 4500,
+            "rttMs": 14,
+            "packetLoss": 0,
+            "connectionState": "connected",
+        })
+        time.sleep(0.1)
+        code, stxt, _ = http_req(f"{base}/api/sessions", headers={"X-Studio-Auth": hub.admin_token})
+        assert code == 200
+        sess_row = next(x for x in json.loads(stxt)["sessions"] if x["token"] == token)
+        assert sess_row["obsTelemetry"]["framesDecoded"] == 144
+        assert sess_row["obsTelemetry"]["audioPacketsReceived"] == 210
+
+        # Anti-reuse device binding: close dev1, allow dev1 reconnect, reject different dev2 even after dev1 closes
+        p_sock.close()
+        time.sleep(0.15)
         r_sock, r_rem = open_ws(port, f"/ws/signal?token={token}&role=phone&deviceId=evil2&deviceName=Evil")
         r_box = [r_rem]
         kind, close_code = ws_recv(r_sock, r_box)
-        assert kind == "CLOSE" and close_code == 4003, f"Expected close 4003, got {kind} {close_code}"
+        assert kind == "CLOSE" and close_code == 4003, f"Expected close 4003 for stolen token reuse, got {kind} {close_code}"
         r_sock.close()
 
-        # 5. Session revocation
-        code, _ = http_req(f"{base}/api/sessions/{token}/revoke", method="POST", headers={"X-Studio-Auth": hub.admin_token})
+        p_re, p_re_rem = open_ws(port, f"/ws/signal?token={token}&role=phone&deviceId=dev1&deviceName=iPhone%2015")
+        p_re_box = [p_re_rem]
+        assert ws_recv(p_re, p_re_box)[1]["type"] == "welcome"
+
+        # 6. Revocation + ICE config rejected cleanly
+        code, _, _ = http_req(f"{base}/api/sessions/{token}/revoke", method="POST", headers={"X-Studio-Auth": hub.admin_token})
         assert code == 200
-        code, _ = http_req(f"{base}/api/pair-info/{token}")
-        assert code == 410, f"Expected 410 after revoke, got {code}"
+        code, _, _ = http_req(f"{base}/api/pair-info/{token}")
+        assert code == 410
+        code, _, _ = http_req(f"{base}/api/ice-config?token={token}")
+        assert code == 410
 
         s_sock.close()
         o_sock.close()
-        p_sock.close()
+        p_re.close()
 
-        # 6. Rate limiting (HTTP 429)
+        # 7. TTL expiration
+        code, etxt, _ = http_req(
+            f"{base}/api/sessions",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Studio-Auth": hub.admin_token},
+            body={"slotId": "cam-2", "slotNumber": 2, "cameraName": "ExpireTest", "ttlSeconds": 1},
+        )
+        assert code == 201
+        etok = json.loads(etxt)["token"]
+        time.sleep(1.2)
+        code, _, _ = http_req(f"{base}/api/pair-info/{etok}")
+        assert code == 410, f"Expected 410 after TTL expiry, got {code}"
+
+        # 8. Rate limiting (HTTP 429)
         hit429 = False
-        for _ in range(60):
-            rc, _ = http_req(f"{base}/health")
+        for _ in range(95):
+            rc, _, _ = http_req(f"{base}/health")
             if rc == 429:
                 hit429 = True
                 break

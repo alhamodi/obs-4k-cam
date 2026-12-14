@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency HTTPS/HTTP QR Pairing & Multi-Peer WebRTC Signaling Server for OBS 4K Cam v3.2."""
+"""Zero-dependency Cloud & Local QR Pairing + Multi-Peer WebRTC Signaling Server for OBS 4K Cam v4.0."""
 
 import base64
 import hashlib
@@ -20,6 +20,7 @@ import urllib.parse
 
 DEFAULT_PWA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "pwa"))
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+DEFAULT_STUN_URLS = "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
 
 mimetypes.add_type("application/manifest+json", ".json")
 mimetypes.add_type("application/javascript", ".js")
@@ -38,16 +39,88 @@ def encode_ws_frame(opcode: int, payload: bytes) -> bytes:
     return header + payload
 
 
+def build_ice_servers(
+    stun_urls_raw: str = None,
+    turn_urls_raw: str = None,
+    turn_username: str = None,
+    turn_credential: str = None,
+    turn_shared_secret: str = None,
+    token_hint: str = "obs4k",
+    ttl_seconds: int = 3600,
+) -> list:
+    """Build ICE server list from STUN/TURN environment config with optional RFC HMAC TURN REST credentials."""
+    stun_raw = stun_urls_raw if stun_urls_raw is not None else os.environ.get("STUN_URLS", DEFAULT_STUN_URLS)
+    servers = []
+    for u in [x.strip() for x in stun_raw.split(",") if x.strip()]:
+        servers.append({"urls": u})
+
+    turn_raw = turn_urls_raw if turn_urls_raw is not None else os.environ.get("TURN_URLS", "")
+    turn_urls = [x.strip() for x in turn_raw.split(",") if x.strip()]
+    if turn_urls:
+        secret = turn_shared_secret if turn_shared_secret is not None else os.environ.get("TURN_SHARED_SECRET", "")
+        if secret:
+            expiry = int(time.time()) + max(60, ttl_seconds)
+            uname = f"{expiry}:{token_hint[:16]}"
+            cred = base64.b64encode(hmac.new(secret.encode("utf-8"), uname.encode("utf-8"), hashlib.sha1).digest()).decode("ascii")
+            servers.append({"urls": turn_urls if len(turn_urls) > 1 else turn_urls[0], "username": uname, "credential": cred})
+        else:
+            uname = turn_username if turn_username is not None else os.environ.get("TURN_USERNAME", "")
+            cred = turn_credential if turn_credential is not None else os.environ.get("TURN_CREDENTIAL", "")
+            entry = {"urls": turn_urls if len(turn_urls) > 1 else turn_urls[0]}
+            if uname:
+                entry["username"] = uname
+            if cred:
+                entry["credential"] = cred
+            servers.append(entry)
+    return servers
+
+
 class SignalingHubState:
-    def __init__(self, pwa_dir: str, admin_token: str, max_reqs_per_min: int = 180, max_auth_fails_per_min: int = 12):
+    def __init__(
+        self,
+        pwa_dir: str,
+        admin_token: str,
+        max_reqs_per_min: int = None,
+        max_auth_fails_per_min: int = 12,
+        allowed_origins: str = None,
+        ice_override: dict = None,
+    ):
         self.pwa_dir = pwa_dir
         self.admin_token = admin_token
-        self.max_reqs_per_min = max_reqs_per_min
+        self.started_at = time.time()
+        self.max_reqs_per_min = max_reqs_per_min or int(os.environ.get("RATE_LIMIT_PER_MIN", "180"))
         self.max_auth_fails_per_min = max_auth_fails_per_min
+        origins_raw = allowed_origins if allowed_origins is not None else os.environ.get("ALLOWED_ORIGINS", "*")
+        self.allowed_origins = [x.strip() for x in origins_raw.split(",") if x.strip()] or ["*"]
+        self.ice_override = ice_override or {}
         self.lock = threading.Lock()
         self.sessions = {}
         self.rate_buckets = {}
         self.auth_fail_buckets = {}
+
+    def ice_servers_for(self, token: str = "obs4k") -> list:
+        return build_ice_servers(
+            stun_urls_raw=self.ice_override.get("stun_urls"),
+            turn_urls_raw=self.ice_override.get("turn_urls"),
+            turn_username=self.ice_override.get("turn_username"),
+            turn_credential=self.ice_override.get("turn_credential"),
+            turn_shared_secret=self.ice_override.get("turn_shared_secret"),
+            token_hint=token,
+        )
+
+    def has_turn(self) -> bool:
+        return any(
+            (isinstance(s.get("urls"), list) and any(str(u).startswith("turn") for u in s["urls"]))
+            or str(s.get("urls", "")).startswith("turn")
+            for s in self.ice_servers_for()
+        )
+
+    def resolve_cors_origin(self, req_origin: str) -> str:
+        if "*" in self.allowed_origins:
+            return "*"
+        if req_origin and req_origin in self.allowed_origins:
+            return req_origin
+        return self.allowed_origins[0]
 
     def check_rate_limit(self, bucket: dict, ip: str, limit: int) -> bool:
         now = time.time()
@@ -92,13 +165,14 @@ class SignalingHubState:
             "expiresInSeconds": rem_sec,
             "status": s["status"],
             "phoneConnected": s["phoneSocket"] is not None,
+            "phoneDeviceId": s.get("boundDeviceId") or s.get("phoneDeviceId"),
             "phoneDeviceName": s.get("phoneDeviceName"),
             "viewerCount": len(s["viewers"]),
+            "obsViewerOnline": any(v.get("role") == "obs" for v in s["viewers"].values()),
+            "obsTelemetry": s.get("obsTelemetry"),
+            "studioTelemetry": s.get("studioTelemetry"),
             "srtDeepLink": srt_deep_link,
-            "iceServers": [
-                {"urls": "stun:stun.l.google.com:19302"},
-                {"urls": "stun:stun1.l.google.com:19302"},
-            ],
+            "iceServers": self.ice_servers_for(s["token"]),
         }
 
 
@@ -139,6 +213,13 @@ def make_handler(hub: SignalingHubState):
         def log_message(self, fmt, *args):
             return
 
+        def send_cors_headers(self):
+            origin = hub.resolve_cors_origin(self.headers.get("Origin", ""))
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Studio-Auth")
+            self.send_header("Vary", "Origin")
+
         def send_json(self, code: int, obj: dict):
             raw = json.dumps(obj).encode("utf-8")
             self.send_response(code)
@@ -147,8 +228,15 @@ def make_handler(hub: SignalingHubState):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            self.send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self.send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def serve_pwa_file(self, rel_path: str):
             norm = os.path.normpath(rel_path).lstrip("/\\")
@@ -199,7 +287,7 @@ def make_handler(hub: SignalingHubState):
                     self.send_json(400, {"error": "Invalid JSON"})
                     return
                 token = secrets.token_urlsafe(24)
-                ttl = min(3600, max(60, int(body.get("ttlSeconds", 300))))
+                ttl = min(3600, max(1, int(body.get("ttlSeconds", 300))))
                 now_ms = int(time.time() * 1000)
                 session = {
                     "token": token,
@@ -214,8 +302,11 @@ def make_handler(hub: SignalingHubState):
                     "status": "waiting",
                     "phoneSocket": None,
                     "phoneWriteLock": threading.Lock(),
+                    "boundDeviceId": None,
                     "phoneDeviceId": None,
                     "phoneDeviceName": None,
+                    "obsTelemetry": None,
+                    "studioTelemetry": None,
                     "viewers": {},
                 }
                 with hub.lock:
@@ -257,8 +348,33 @@ def make_handler(hub: SignalingHubState):
                 return
 
             parsed = urllib.parse.urlparse(self.path)
-            if parsed.path == "/health":
-                self.send_json(200, {"ok": True, "sessions": len(hub.sessions)})
+            if parsed.path in ("/health", "/healthz"):
+                self.send_json(200, {
+                    "ok": True,
+                    "version": "4.0.0",
+                    "uptimeSec": round(time.time() - hub.started_at, 1),
+                    "sessions": len(hub.sessions),
+                    "turnConfigured": hub.has_turn(),
+                })
+                return
+
+            if parsed.path == "/api/ice-config":
+                qs = urllib.parse.parse_qs(parsed.query)
+                tok = (qs.get("token") or [""])[0]
+                if not tok:
+                    self.send_json(400, {"error": "Missing token"})
+                    return
+                with hub.lock:
+                    s = hub.sessions.get(tok)
+                    if not s:
+                        self.send_json(404, {"error": "Unknown pairing token"})
+                        return
+                    hub.refresh_expiry(s)
+                    if s["status"] in ("revoked", "expired"):
+                        self.send_json(410, {"error": f"Pairing token is {s['status']}"})
+                        return
+                    servers = hub.ice_servers_for(tok)
+                self.send_json(200, {"iceServers": servers, "turnConfigured": hub.has_turn()})
                 return
 
             if parsed.path == "/api/sessions":
@@ -297,8 +413,16 @@ def make_handler(hub: SignalingHubState):
                 self.serve_pwa_file("index.html")
                 return
 
-            if parsed.path == "/pair" or parsed.path.startswith("/pair/"):
+            if parsed.path in ("/pair", "/pair/"):
                 self.serve_pwa_file("pair/index.html")
+                return
+
+            if parsed.path.startswith("/pair/"):
+                sub = parsed.path[len("/pair/"):]
+                if sub and "/" not in sub and "." not in sub:
+                    self.serve_pwa_file("pair/index.html")
+                    return
+                self.serve_pwa_file(parsed.path.lstrip("/"))
                 return
 
             self.serve_pwa_file(parsed.path.lstrip("/"))
@@ -343,9 +467,14 @@ def make_handler(hub: SignalingHubState):
 
             with hub.lock:
                 if role == "phone":
+                    bound_id = session.get("boundDeviceId")
+                    # Anti-reuse lock: once bound to a phone deviceId, reject any other device even after disconnect.
+                    if bound_id and (not device_id or device_id != bound_id):
+                        close_ws(conn, write_lock, 4003, "Pairing session locked to another device")
+                        return
                     existing = session["phoneSocket"]
                     if existing is not None:
-                        same_dev = bool(device_id and session.get("phoneDeviceId") == device_id)
+                        same_dev = bool(device_id and bound_id == device_id)
                         if not same_dev:
                             close_ws(conn, write_lock, 4003, "Session already paired to another camera")
                             return
@@ -354,6 +483,7 @@ def make_handler(hub: SignalingHubState):
                     session["phoneSocket"] = conn
                     session["phoneWriteLock"] = write_lock
                     if device_id:
+                        session["boundDeviceId"] = device_id
                         session["phoneDeviceId"] = device_id
                     if device_name:
                         session["phoneDeviceName"] = device_name[:64]
@@ -401,7 +531,6 @@ def make_handler(hub: SignalingHubState):
                 if p_sock:
                     send_ws_json(p_sock, p_lock, {"type": "peer-joined", "role": role, "peerId": peer_id})
 
-            # Frame loop
             buf = b""
             try:
                 while True:
@@ -465,6 +594,25 @@ def make_handler(hub: SignalingHubState):
                                     targets = [(v["socket"], v["writeLock"]) for v in session["viewers"].values()]
                                 payload_out = {**msg, "fromRole": "phone", "fromPeerId": "phone"}
                             else:
+                                if msg.get("type") == "receiver-telemetry":
+                                    snap = {
+                                        "framesDecoded": int(msg.get("framesDecoded", 0) or 0),
+                                        "audioPacketsReceived": int(msg.get("audioPacketsReceived", 0) or 0),
+                                        "audioLevel": float(msg.get("audioLevel", 0.0) or 0.0),
+                                        "width": int(msg.get("width", 0) or 0),
+                                        "height": int(msg.get("height", 0) or 0),
+                                        "fps": int(msg.get("fps", 0) or 0),
+                                        "bitrateKbps": int(msg.get("bitrateKbps", 0) or 0),
+                                        "rttMs": int(msg.get("rttMs", 0) or 0),
+                                        "packetLoss": int(msg.get("packetLoss", 0) or 0),
+                                        "connectionState": str(msg.get("connectionState", "new")),
+                                        "updatedAtMs": int(time.time() * 1000),
+                                    }
+                                    if role == "obs":
+                                        session["obsTelemetry"] = snap
+                                    else:
+                                        session["studioTelemetry"] = snap
+                                    continue
                                 ps = session["phoneSocket"]
                                 pl = session["phoneWriteLock"]
                                 targets = [(ps, pl)] if ps else []
@@ -506,9 +654,21 @@ def make_handler(hub: SignalingHubState):
     return Handler
 
 
-def start_server(host: str = "127.0.0.1", port: int = 9440, pwa_dir: str = DEFAULT_PWA_DIR, admin_token: str = None, max_reqs_per_min: int = 180):
-    token = admin_token or os.environ.get("STUDIO_ADMIN_TOKEN") or secrets.token_urlsafe(24)
-    hub = SignalingHubState(pwa_dir=pwa_dir, admin_token=token, max_reqs_per_min=max_reqs_per_min)
+def start_server(
+    host: str = "127.0.0.1",
+    port: int = 9440,
+    pwa_dir: str = DEFAULT_PWA_DIR,
+    admin_token: str = None,
+    max_reqs_per_min: int = None,
+    ice_override: dict = None,
+):
+    token = admin_token or os.environ.get("STUDIO_ADMIN_TOKEN") or os.environ.get("STUDIO_API_KEY") or secrets.token_urlsafe(24)
+    hub = SignalingHubState(
+        pwa_dir=pwa_dir,
+        admin_token=token,
+        max_reqs_per_min=max_reqs_per_min,
+        ice_override=ice_override,
+    )
     httpd = http.server.ThreadingHTTPServer((host, port), make_handler(hub))
     httpd.daemon_threads = True
     actual_port = httpd.server_address[1]
@@ -521,12 +681,13 @@ if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "9440"))
     httpd, hub, actual_port = start_server(host=host, port=port)
-    sys.stdout.write(json.dumps({"ready": True, "host": host, "port": actual_port, "adminToken": hub.admin_token}) + "\n")
+    sys.stdout.write(json.dumps({"ready": True, "version": "4.0.0", "host": host, "port": actual_port, "adminToken": hub.admin_token}) + "\n")
     sys.stdout.flush()
 
     stop_event = threading.Event()
+    disable_watchdog = os.environ.get("DISABLE_PARENT_WATCHDOG", "").lower() in ("1", "true", "yes")
     initial_ppid = os.getppid()
-    watch_parent = initial_ppid > 1
+    watch_parent = (not disable_watchdog) and (initial_ppid > 1)
 
     def _stop(_sig, _frame):
         stop_event.set()

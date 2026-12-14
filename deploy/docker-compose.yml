@@ -1,0 +1,16 @@
+services:
+  signaling:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: obs4k-signaling
+    restart: unless-stopped
+    ports:
+      - "9440:9440"
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9440/healthz', timeout=3).read()"]
+      interval: 20s
+      timeout: 5s
+      retries: 3

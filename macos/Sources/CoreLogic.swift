@@ -181,6 +181,28 @@ enum CameraTransportType: String, Codable, CaseIterable, Identifiable, Hashable,
     var id: String { rawValue }
 }
 
+struct ObsReceiverTelemetry: Hashable, Sendable {
+    let framesDecoded: Int
+    let audioPacketsReceived: Int
+    let audioLevel: Double
+    let width: Int
+    let height: Int
+    let fps: Int
+    let bitrateKbps: Int
+    let rttMs: Int
+    let packetLoss: Int
+    let connectionState: String
+    let updatedAt: Date?
+
+    var isReceivingVideo: Bool {
+        framesDecoded > 0 && connectionState != "disconnected"
+    }
+
+    var isReceivingAudio: Bool {
+        audioPacketsReceived > 0 && connectionState != "disconnected"
+    }
+}
+
 struct PairingSessionInfo: Identifiable, Hashable, Sendable {
     var id: String { token }
     let token: String
@@ -197,6 +219,26 @@ struct PairingSessionInfo: Identifiable, Hashable, Sendable {
     var phoneConnected: Bool
     var phoneDeviceName: String?
     var transport: CameraTransportType
+    var obsTelemetry: ObsReceiverTelemetry? = nil
+}
+
+enum CloudflareTunnelUrlParser {
+    /// Extract an assigned trycloudflare quick-tunnel origin, rejecting api.trycloudflare.com.
+    static func extractQuickTunnelOrigin(from logText: String) -> String? {
+        let nsRange = NSRange(logText.startIndex..<logText.endIndex, in: logText)
+        guard let regex = try? NSRegularExpression(pattern: #"https://([a-zA-Z0-9-]+)\.trycloudflare\.com"#) else {
+            return nil
+        }
+        for match in regex.matches(in: logText, range: nsRange) {
+            guard match.numberOfRanges >= 2,
+                  let fullRange = Range(match.range(at: 0), in: logText),
+                  let subRange = Range(match.range(at: 1), in: logText) else { continue }
+            let sub = String(logText[subRange]).lowercased()
+            if sub == "api" || !sub.contains("-") { continue }
+            return String(logText[fullRange])
+        }
+        return nil
+    }
 }
 
 struct WebRtcTelemetry: Hashable, Sendable {
@@ -495,6 +537,8 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
     var webrtcReceiverUrl: String? = nil
     var obsBrowserReceiverUrl: String? = nil
     var webrtcStats: WebRtcTelemetry? = nil
+    var obsTelemetry: ObsReceiverTelemetry? = nil
+    var obsBoundInputName: String? = nil
 
     var relayPort: Int {
         SrtUrlBuilder.relayPort(forSrtPort: srtPort)
@@ -506,7 +550,7 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
 
     var obsInputName: String {
         if transportType == .webrtc {
-            return "OBS 4K Cam WebRTC \(slotNumber) - \(customName)"
+            return "CAM \(slotNumber) — \(customName)"
         }
         if slotNumber == 1 && srtPort == 9000 {
             return "OBS 4K Cam (SRT)"

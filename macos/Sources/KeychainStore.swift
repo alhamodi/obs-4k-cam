@@ -3,14 +3,43 @@ import Security
 
 enum KeychainStore {
     private static let service = "com.obscam.srt4k.mac"
-    private static let account = "obs_websocket_password"
+    private static let obsAccount = "obs_websocket_password"
+    private static let cloudApiKeyAccount = "cloud_signaling_api_key"
 
     @discardableResult
     static func saveObsPassword(_ password: String) -> Bool {
-        if password.isEmpty {
-            return deleteObsPassword()
+        saveSecret(password, account: obsAccount)
+    }
+
+    static func loadObsPassword() -> String {
+        loadSecret(account: obsAccount)
+    }
+
+    @discardableResult
+    static func deleteObsPassword() -> Bool {
+        deleteSecret(account: obsAccount)
+    }
+
+    @discardableResult
+    static func saveCloudApiKey(_ key: String) -> Bool {
+        saveSecret(key, account: cloudApiKeyAccount)
+    }
+
+    static func loadCloudApiKey() -> String {
+        loadSecret(account: cloudApiKeyAccount)
+    }
+
+    @discardableResult
+    static func deleteCloudApiKey() -> Bool {
+        deleteSecret(account: cloudApiKeyAccount)
+    }
+
+    @discardableResult
+    private static func saveSecret(_ secret: String, account: String) -> Bool {
+        if secret.isEmpty {
+            return deleteSecret(account: account)
         }
-        guard let data = password.data(using: .utf8) else { return false }
+        guard let data = secret.data(using: .utf8) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -19,15 +48,14 @@ enum KeychainStore {
         let status = SecItemCopyMatching(query as CFDictionary, nil)
         if status == errSecSuccess {
             return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess
-        } else {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
         }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func loadObsPassword() -> String {
+    private static func loadSecret(account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -45,7 +73,7 @@ enum KeychainStore {
     }
 
     @discardableResult
-    static func deleteObsPassword() -> Bool {
+    private static func deleteSecret(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

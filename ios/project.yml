@@ -20,8 +20,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: OBS 4K Cam
-        CFBundleShortVersionString: "3.2.0"
-        CFBundleVersion: "320"
+        CFBundleShortVersionString: "4.0.0"
+        CFBundleVersion: "400"
         CFBundleURLTypes:
           - CFBundleURLName: com.obscam.srt4k.pair
             CFBundleURLSchemes:

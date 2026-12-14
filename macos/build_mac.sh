@@ -11,7 +11,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 TEST_BIN="$BUILD_DIR/MacCompanionTests"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
 DMG_PRIMARY="$BUILD_DIR/OBS-4K-Cam-macOS.dmg"
-DMG_VERSIONED="$BUILD_DIR/OBS-4K-Cam-v3.2.0-macOS.dmg"
+DMG_VERSIONED="$BUILD_DIR/OBS-4K-Cam-v4.0.0-macOS.dmg"
 
 mkdir -p "$BUILD_DIR"
 
@@ -46,7 +46,7 @@ swiftc -O -parse-as-library \
   -o "$TEST_BIN"
 "$TEST_BIN"
 
-echo "==> Building OBS 4K Cam.app (v3.2.0 Universal Connect)..."
+echo "==> Building OBS 4K Cam.app (v4.0.0 Zero-Install Studio)..."
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ROOT_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"

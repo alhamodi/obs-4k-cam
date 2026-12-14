@@ -1,61 +1,36 @@
-# OBS 4K Cam v3.2.0 — Installation & Universal Connect Guide
-# دليل التثبيت والاتصال الشامل — OBS 4K Cam v3.2.0
+# OBS 4K Cam v4.0 — Zero-Install Universal Studio Guide
+# دليل التثبيت والتشغيل — OBS 4K Cam v4.0
 
 ---
 
 ## العربية
 
-### 1. تثبيت تطبيق الاستوديو على macOS
-1. حمّل ملف `OBS-4K-Cam-macOS.dmg` من صفحة الإصدار أو شغّل محلياً من `macos/build/OBS-4K-Cam-macOS.dmg`.
-2. اسحب **OBS 4K Cam.app** إلى مجلد **Applications**.
-3. عند التشغيل الأول، إذا ظهر تنبيه Gatekeeper (توقيع محلي Ad-hoc بدون شهادة Developer ID)، انقر بالزر الأيمن ← **Open** ← **Open**.
-4. لتشغيل النفق السحابي الآمن HTTPS للـ PWA خارج الشبكة، يُنصح بتثبيت `cloudflared` على الماك:
-   ```bash
-   brew install cloudflared
-   ```
+### 1. نشر خادم الإشارات السحابي + TURN (للاتصال من خارج الشبكة المحلية)
+- لا يُنصح بالاعتماد على GitHub Pages وحده لأنه يستضيف ملفات ثابتة فقط ولا يشغّل WebSockets (`/ws/signal`).
+- انشر الحاوية الإنتاجية في `deploy/` على **Fly.io** أو **Railway** أو **Render** أو **VPS** (التفاصيل والأوامر في `CLOUD_DEPLOYMENT_GUIDE.md`).
+- أضف المتغيرات البيئية في لوحة منصة الاستضافة: `STUDIO_ADMIN_TOKEN` و(اختيارياً) `TURN_URLS` و`TURN_SHARED_SECRET`.
 
-### 2. توصيل أي هاتف خلال ثوانٍ (Scan QR → Live)
-1. افتح **OBS 4K Cam** على الماك واضغط زر **+ ADD CAMERA** في الشريط العلوي.
-2. اختر وضع **ويب فوري بدون تثبيت (WebRTC)** أو **التطبيق الأصلي (SRT 4K)**.
-3. امسح رمز QR بكاميرا الهاتف:
-   - **Android (بدون تثبيت التطبيق):** تفتح صفحة الويب PWA (يمكنك تثبيتها على الشاشة الرئيسية عبر قائمة المتصفح)، ثم اسمح بالكاميرا والميكروفون واضغط **START CAMERA**.
-   - **iPhone / iPad (بدون تثبيت التطبيق):** تفتح صفحة الويب في Safari، اضغط **START CAMERA** واسمح بالكاميرا والميكروفون (يتطلب رابط HTTPS عبر النفق أو GitHub Pages).
-4. تظهر صورة الهاتف مباشرة في **Camera Wall** داخل OBS 4K Cam وتُضاف تلقائياً كـ **Browser Source** داخل OBS Studio دون مصادر مكررة.
+### 2. تثبيت تطبيق الاستوديو على macOS
+1. ثبّت `macos/build/OBS-4K-Cam-macOS.dmg` (أو النسخة المرفوعة في الإصدارات) واسحب **OBS 4K Cam.app** إلى **Applications**.
+2. في **Settings** داخل التطبيق:
+   - أدخل رابط خادم الإشارات السحابي `https://...` و`STUDIO_ADMIN_TOKEN` (يُحفظ بأمان في macOS Keychain).
+   - أو استخدم الوضع المحلي على نفس الشبكة مع `cloudflared` على Mac.
+3. تأكد من تفعيل **OBS WebSocket v5** داخل OBS Studio (`Tools → WebSocket Server Settings` على المنفذ `4455`) وأدخل كلمة المرور في تطبيق الماك.
 
-### 3. تثبيت تطبيق الهاتف الأصلي (SRT 4K)
-- **Android APK:** حمّل `OBS-4K-Cam-Android.apk` من مخرجات GitHub Actions / GitHub Releases وثبّته مباشرة (موقّع بمفتاح Debug قابل للتثبيت المباشر إذا لم يُضف Android Keystore؛ أو بمفتاح الإصدار الرسمي عند توفر Secrets). بعد التثبيت، افتح رابط `obs4kcam://pair?...` أو امسح/الصق رابط الإقران في زر الاكتشاف (ضغطة مطولة على أيقونة البحث).
-- **Android AAB:** مخصص للنشر على Google Play (`OBS-4K-Cam-Android.aab`).
-- **iPhone (iOS):** إصدارات المتجر/TestFlight تتطلب توقيع Apple Developer (`.p12` + Provisioning Profile). استخدم مسار **Safari PWA (WebRTC)** فوراً دون تثبيت، أو ابنِ مشروع `ios/` عبر Xcode على جهاز Mac / عبر Workflow `ios-testflight.yml` بعد إضافة شهادات Apple في GitHub Secrets.
+### 3. توصيل أي هاتف خلال ثوانٍ (Zero-Install QR → OBS)
+1. اضغط **+ ADD CAMERA** في الشريط العلوي.
+2. امسح رمز QR بكاميرا iPhone أو Android — تفتح صفحة الويب PWA مباشرة دون تثبيت أي تطبيق.
+3. اضغط **START CAMERA** واسمح بالكاميرا والميكروفون.
+4. تظهر الصورة والصوت مباشرة في شاشات **Preview / Program** بالماك ويُنشأ مصدر مستقل باسم واضح داخل OBS (`CAM 1 — iPhone`، `CAM 2 — Android`) مع التحقق الفعلي من وصول الفيديو والصوت.
 
-### 4. رابط بوابة الويب الموحدة (PWA Portal)
-- https://alhamodi.github.io/obs-4k-cam/
-- يتطلب تفعيل **GitHub Pages (GitHub Actions)** من إعدادات المستودع بعد رفع الكود وتشغيل Workflow البناء.
+### 4. التطبيقات الأصلية الاختيارية (SRT 4K)
+- **Android APK / AAB:** متوفرة عبر مخرجات GitHub Actions وتدعم روابط `obs4kcam://pair` وSRT 4K.
+- **iOS (`Obs4KCam.xcodeproj`):** التجميع الآلي في CI للتحقق فقط (`IOS_SIGNING_STATUS.txt`)؛ لتثبيت النسخة الأصلية على iPhone استخدم Xcode محلياً أو فعّل `.github/workflows/ios-testflight.yml` بشهادة Apple Developer، أو استخدم **Safari Zero-Install PWA** مباشرةً دون أي تثبيت.
 
 ---
 
 ## English
 
-### 1. macOS Studio App Installation
-1. Download `OBS-4K-Cam-macOS.dmg` (or use local `macos/build/OBS-4K-Cam-macOS.dmg`).
-2. Drag **OBS 4K Cam.app** into **Applications**.
-3. If signed ad-hoc locally, right-click **Open** on first launch.
-4. For automatic public HTTPS QR URLs (required by iOS Safari / Android Chrome `getUserMedia` outside localhost), install Cloudflare Quick Tunnel:
-   ```bash
-   brew install cloudflared
-   ```
-
-### 2. Universal QR Camera Connect (No IP / Port Entry)
-1. Click **+ ADD CAMERA** in the top status bar of **OBS 4K Cam** on Mac.
-2. Choose **Instant Web Camera (WebRTC)** or **Native App (SRT 4K)**.
-3. Scan the QR code with your phone camera:
-   - Opens the mobile WebRTC pairing page (`web/pwa/pair/`).
-   - Requests Camera/Microphone permission only when you tap **START CAMERA**.
-   - Streams video & audio directly to macOS Camera Wall and auto-attaches a deduplicated `browser_source` (`reroute_audio: true`) in OBS Studio via OBS WebSocket v5.
-
-### 3. Native Mobile Apps (High-Bitrate 4K HEVC SRT)
-- **Android (`OBS-4K-Cam-Android.apk` / `OBS-4K-Cam-Android.aab`):** Built automatically in GitHub Actions `.github/workflows/build-all.yml`. `OBS-4K-Cam-Android.apk` supports `obs4kcam://pair` deep links cleanly.
-- **iOS (`Obs4KCam.xcodeproj`):** Unsigned CI builds verify compilation only and are NOT consumer-installable. Use **TestFlight** workflow (`.github/workflows/ios-testflight.yml` with Apple Developer GitHub Secrets) or build via Xcode locally, or use **Instant Web Camera (Safari PWA)** with zero installation.
-
-### 4. Checksums & Signing Status
-- Verify downloads against `SHA256SUMS.txt` attached to the release.
-- Inspect `ANDROID_SIGNING_STATUS.txt` and `IOS_SIGNING_STATUS.txt` for exact signing state.
+1. **Deploy Signaling + TURN (`deploy/`):** Host `deploy/Dockerfile` on Fly.io (`deploy/fly.toml`), Railway (`deploy/railway.json`), Render (`deploy/render.yaml`), or VPS (`deploy/docker-compose.yml`). Set `STUDIO_ADMIN_TOKEN` and optional `TURN_URLS` + `TURN_SHARED_SECRET`. See `CLOUD_DEPLOYMENT_GUIDE.md`.
+2. **macOS Studio:** Install `OBS-4K-Cam-macOS.dmg`, configure OBS WebSocket v5 (`4455`) and optional Cloud URL + Token in Keychain.
+3. **Zero-Install Phone Connect:** Click `+ ADD CAMERA` → scan QR on iPhone/Android → tap `START CAMERA`. OBS Studio automatically receives a deduplicated `CAM N — <Name>` Browser Source (`OBS_BOUNDS_SCALE_INNER`, `reroute_audio: true`) and reports real decoded video frames + audio packets back to macOS Studio.

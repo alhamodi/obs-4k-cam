@@ -13,6 +13,7 @@
 
   const localVideo = document.getElementById('localVideo');
   const overlay = document.getElementById('permissionOverlay');
+  const actualBadge = document.getElementById('actualBadge');
   const startBtn = document.getElementById('startBtn');
   const switchCamBtn = document.getElementById('switchCamBtn');
   const muteBtn = document.getElementById('muteBtn');
@@ -20,7 +21,11 @@
   const resSelect = document.getElementById('resSelect');
   const fpsSelect = document.getElementById('fpsSelect');
   const micSelect = document.getElementById('micSelect');
+  const gainSlider = document.getElementById('gainSlider');
+  const gainLabel = document.getElementById('gainLabel');
+  const audioMeterFill = document.getElementById('audioMeterFill');
   const statusPill = document.getElementById('statusPill');
+  const qualityPill = document.getElementById('qualityPill');
   const previewBox = document.getElementById('previewBox');
   const telemetryText = document.getElementById('telemetryText');
   const ttlText = document.getElementById('ttlText');
@@ -34,15 +39,23 @@
 
   let ar = true;
   let pairInfo = null;
-  let stream = null;
+  let rawStream = null;
+  let txStream = null;
+  let audioCtx = null;
+  let gainNode = null;
+  let analyserNode = null;
+  let wakeLock = null;
   let ws = null;
   let facingMode = 'environment';
   let isMuted = false;
   let torchOn = false;
   let userStopped = false;
+  let reconnectAttempt = 0;
+  let reconnectTimer = null;
   let statsTimer = null;
+  let meterTimer = null;
   let ttlTimer = null;
-  const peers = new Map(); // peerId -> RTCPeerConnection
+  const peers = new Map();
   const prevBytesSent = new Map();
   const deviceId = (() => {
     const key = 'obs4k_web_dev_id';
@@ -63,27 +76,57 @@
     statusPill.className = 'pill ' + cls;
   }
 
+  function setQuality(label, cls = 'ok') {
+    qualityPill.textContent = label;
+    qualityPill.className = 'pill ' + cls;
+    qualityPill.classList.remove('hidden');
+  }
+
   function applyLang() {
     document.documentElement.lang = ar ? 'ar' : 'en';
     document.documentElement.dir = ar ? 'rtl' : 'ltr';
     langToggleBtn.textContent = ar ? 'EN' : 'عربي';
     switchCamBtn.textContent = ar ? 'تبديل الكاميرا' : 'Switch Cam';
-    muteBtn.textContent = isMuted ? (ar ? 'إلغاء الكتم' : 'Unmute') : (ar ? 'كتم الصوت' : 'Mute');
+    muteBtn.textContent = isMuted ? (ar ? 'إلغاء الكتم' : 'Unmute') : (ar ? 'كتم' : 'Mute');
     torchBtn.textContent = torchOn ? (ar ? 'إطفاء الفلاش' : 'Torch OFF') : (ar ? 'فلاش' : 'Torch');
-    startBtn.textContent = stream ? (ar ? 'STOP CAMERA' : 'STOP CAMERA') : (ar ? 'START CAMERA' : 'START CAMERA');
+    startBtn.textContent = rawStream ? 'STOP CAMERA' : 'START CAMERA';
+    gainLabel.textContent = `${ar ? 'الصوت' : 'Gain'} ${gainSlider.value}%`;
     if (pairInfo) {
-      camMetaText.textContent = `CAM ${pairInfo.slotNumber} (${pairInfo.cameraName}) • ${ar ? 'اتصال فوري' : 'Instant WebRTC'}`;
+      camMetaText.textContent = `CAM ${pairInfo.slotNumber} (${pairInfo.cameraName}) • ${ar ? 'بدون تثبيت WebRTC' : 'Zero-Install WebRTC'}`;
     }
   }
   langToggleBtn.addEventListener('click', () => { ar = !ar; applyLang(); });
 
-  async function initPairing() {
-    netBadge.textContent = location.protocol === 'https:'
-      ? (ar ? 'اتصال مشفّر HTTPS' : 'HTTPS Secure Context')
-      : (ar ? 'تنبيه: يتطلب HTTPS على الهواتف' : 'Warning: Phones require HTTPS');
-    if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-      netBadge.className = 'pill warn';
+  async function acquireWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch {}
+  }
+
+  function releaseWakeLock() {
+    try {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    } catch {}
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && rawStream && !userStopped) {
+      acquireWakeLock();
     }
+  });
+
+  async function initPairing() {
+    const isSecure = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    netBadge.textContent = isSecure
+      ? (ar ? 'اتصال آمن HTTPS' : 'Secure HTTPS Ready')
+      : (ar ? 'تنبيه: يتطلب المتصفح HTTPS لفتح الكاميرا' : 'Warning: Phones require HTTPS for Camera');
+    netBadge.className = isSecure ? 'pill ok' : 'pill warn';
 
     if (!token) {
       promptTitle.textContent = ar ? 'رمز الجلسة مفقود' : 'Missing Session Token';
@@ -113,7 +156,7 @@
       startTtlCountdown(new Date(pairInfo.expiresAt).getTime());
     } catch (e) {
       promptTitle.textContent = ar ? 'تعذر الوصول إلى استوديو الماك' : 'Cannot Reach Mac Studio';
-      promptDesc.textContent = ar ? 'تحقق من اتصال الإنترنت أو الشبكة ثم أعد المحاولة.' : e.message;
+      promptDesc.textContent = ar ? 'تحقق من الشبكة أو خادم الإشارات ثم أعد المحاولة.' : e.message;
       setStatus('OFFLINE', 'warn');
     }
   }
@@ -125,7 +168,7 @@
       const m = String(Math.floor(rem / 60)).padStart(2, '0');
       const s = String(rem % 60).padStart(2, '0');
       ttlText.textContent = `TTL: ${m}:${s}`;
-      if (rem === 0 && !stream) {
+      if (rem === 0 && !rawStream) {
         startBtn.disabled = true;
         setStatus('EXPIRED', 'warn');
         clearInterval(ttlTimer);
@@ -133,34 +176,134 @@
     }, 1000);
   }
 
+  function buildAudioPipeline(inputStream) {
+    const audioTracks = inputStream.getAudioTracks();
+    const out = new MediaStream();
+    inputStream.getVideoTracks().forEach((t) => out.addTrack(t));
+    if (!audioTracks.length) return out;
+
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        if (!audioCtx || audioCtx.state === 'closed') audioCtx = new AC();
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        const src = audioCtx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
+        gainNode = audioCtx.createGain();
+        gainNode.gain.value = isMuted ? 0 : (Number(gainSlider.value) / 100);
+        analyserNode = audioCtx.createAnalyser();
+        analyserNode.fftSize = 256;
+        const dest = audioCtx.createMediaStreamDestination();
+        src.connect(gainNode);
+        gainNode.connect(analyserNode);
+        gainNode.connect(dest);
+        dest.stream.getAudioTracks().forEach((t) => out.addTrack(t));
+        startAudioMeter();
+        return out;
+      }
+    } catch {}
+    audioTracks.forEach((t) => { t.enabled = !isMuted; out.addTrack(t); });
+    return out;
+  }
+
+  function startAudioMeter() {
+    clearInterval(meterTimer);
+    meterTimer = setInterval(() => {
+      if (!analyserNode || isMuted) {
+        audioMeterFill.style.width = '0%';
+        return;
+      }
+      const data = new Uint8Array(analyserNode.frequencyBinCount);
+      analyserNode.getByteTimeDomainData(data);
+      let peak = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = Math.abs((data[i] - 128) / 128);
+        if (v > peak) peak = v;
+      }
+      audioMeterFill.style.width = `${Math.min(100, Math.round(peak * 180))}%`;
+    }, 85);
+  }
+
+  function applyAudioGainAndMute() {
+    if (gainNode) {
+      gainNode.gain.value = isMuted ? 0 : (Number(gainSlider.value) / 100);
+    }
+    rawStream?.getAudioTracks().forEach((t) => { t.enabled = !isMuted; });
+    txStream?.getAudioTracks().forEach((t) => { t.enabled = !isMuted; });
+    applyLang();
+  }
+
+  async function tryGetUserMediaWithFallback(reqW, reqH, reqFps, micId) {
+    const tiers = [
+      [reqW, reqH, reqFps],
+      [1920, 1080, Math.min(30, reqFps)],
+      [1280, 720, 30],
+    ];
+    let lastErr = null;
+    for (const [w, h, fps] of tiers) {
+      if (w > reqW) continue;
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: w },
+            height: { ideal: h },
+            frameRate: { ideal: fps, max: fps }
+          },
+          audio: micId ? { deviceId: { exact: micId }, echoCancellation: false, noiseSuppression: false } : true
+        });
+      } catch (e) {
+        lastErr = e;
+        if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw e;
+      }
+    }
+    // Video-only fallback if microphone denied/missing
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+    } catch {
+      throw lastErr;
+    }
+  }
+
   async function acquireMedia() {
-    const [w, h] = resSelect.value.split('x').map(Number);
-    const fps = Number(fpsSelect.value) || 30;
+    const [reqW, reqH] = resSelect.value.split('x').map(Number);
+    const reqFps = Number(fpsSelect.value) || 30;
     const micId = micSelect.value;
 
-    const constraints = {
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: w },
-        height: { ideal: h },
-        frameRate: { ideal: fps, max: fps }
-      },
-      audio: micId ? { deviceId: { exact: micId }, echoCancellation: false, noiseSuppression: false } : true
-    };
-
-    if (stream) {
-      stream.getTracks().forEach((t) => t.stop());
-    }
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    localVideo.srcObject = stream;
+    if (rawStream) rawStream.getTracks().forEach((t) => t.stop());
+    rawStream = await tryGetUserMediaWithFallback(reqW, reqH, reqFps, micId);
+    txStream = buildAudioPipeline(rawStream);
+    localVideo.srcObject = rawStream;
     overlay.classList.add('hidden');
+    updateActualResolutionBadge(reqW, reqH);
     await populateMicrophones();
     checkTorchSupport();
-    applyAudioMute();
+    applyAudioGainAndMute();
+    await acquireWakeLock();
+  }
+
+  function updateActualResolutionBadge(reqW, reqH) {
+    const vTrack = rawStream?.getVideoTracks()[0];
+    if (!vTrack) return;
+    const s = vTrack.getSettings();
+    const aw = s.width || 0;
+    const ah = s.height || 0;
+    const afps = Math.round(s.frameRate || 0);
+    actualBadge.classList.remove('hidden');
+    const downgraded = (reqW >= 3840 && Math.max(aw, ah) < 3000) || (reqW >= 1920 && Math.max(aw, ah) < 1600);
+    if (downgraded) {
+      actualBadge.classList.add('downgrade');
+      actualBadge.textContent = `${aw}x${ah}@${afps} (Downgraded)`;
+    } else {
+      actualBadge.classList.remove('downgrade');
+      actualBadge.textContent = `ACTUAL ${aw}x${ah} @ ${afps}fps`;
+    }
   }
 
   async function populateMicrophones() {
-    const devices = await navigator.mediaDevices.enumerateDevices();
+    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
     const mics = devices.filter((d) => d.kind === 'audioinput');
     const prev = micSelect.value;
     micSelect.innerHTML = '';
@@ -174,7 +317,7 @@
   }
 
   function checkTorchSupport() {
-    const vTrack = stream?.getVideoTracks()[0];
+    const vTrack = rawStream?.getVideoTracks()[0];
     const caps = vTrack && typeof vTrack.getCapabilities === 'function' ? vTrack.getCapabilities() : {};
     if (caps.torch) {
       torchBtn.classList.remove('hidden');
@@ -184,24 +327,45 @@
     }
   }
 
-  function applyAudioMute() {
-    stream?.getAudioTracks().forEach((t) => { t.enabled = !isMuted; });
-    applyLang();
+  async function fetchIceServers() {
+    try {
+      const r = await fetch(`${apiOrigin}/api/ice-config?token=${encodeURIComponent(token)}`);
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.iceServers) && d.iceServers.length) return d.iceServers;
+      }
+    } catch {}
+    return pairInfo?.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }];
+  }
+
+  function scheduleReconnect() {
+    if (userStopped || !rawStream || reconnectTimer) return;
+    const waitMs = Math.min(10000, Math.round(1500 * Math.pow(1.6, reconnectAttempt)));
+    reconnectAttempt += 1;
+    setStatus(`RETRY ${Math.round(waitMs / 1000)}s`, 'warn');
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!userStopped && rawStream) connectSignaling();
+    }, waitMs);
   }
 
   function connectSignaling() {
-    const devName = navigator.platform || (/iPhone|iPad/.test(navigator.userAgent) ? 'iPhone Web' : 'Android Web');
+    const devName = /iPhone|iPad/.test(navigator.userAgent)
+      ? 'iPhone'
+      : (/Android/.test(navigator.userAgent) ? 'Android' : 'Wireless Camera');
     const wsUrl = `${wsOrigin}/ws/signal?token=${encodeURIComponent(token)}&role=phone&deviceId=${encodeURIComponent(deviceId)}&deviceName=${encodeURIComponent(devName)}`;
+    if (ws && ws.readyState <= 1) ws.close();
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
+      reconnectAttempt = 0;
       setStatus('SIGNALING', 'ok');
     };
 
     ws.onmessage = async (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === 'peer-joined' && msg.peerId) {
-        await createOfferForPeer(msg.peerId);
+        await createOfferForPeer(msg.peerId, msg.iceServers);
       } else if (msg.type === 'answer' && msg.fromPeerId) {
         const pc = peers.get(msg.fromPeerId);
         if (pc) await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
@@ -211,27 +375,26 @@
       } else if (msg.type === 'peer-left' && msg.peerId) {
         closePeer(msg.peerId);
       } else if (msg.type === 'session-revoked') {
-        stopEverything(ar ? 'تم إيقاف الجلسة من الماك' : 'Revoked by Studio');
+        stopEverything(ar ? 'تم إيقاف الجلسة من الماك' : 'Session revoked by studio');
       }
     };
 
     ws.onclose = (ev) => {
       if (ev.code === 4003 || ev.code === 4009) {
-        stopEverything(ev.reason || 'Closed by Studio');
+        stopEverything(ev.reason || 'Session closed by studio');
         return;
       }
-      if (!userStopped && stream) {
-        setStatus('RECONNECTING', 'warn');
-        setTimeout(() => { if (!userStopped && stream) connectSignaling(); }, 2000);
-      }
+      scheduleReconnect();
     };
   }
 
-  async function createOfferForPeer(peerId) {
+  async function createOfferForPeer(peerId, inlineIce) {
     closePeer(peerId);
-    const pc = new RTCPeerConnection({ iceServers: pairInfo?.iceServers || [{ urls: 'stun:stun.l.google.com:19302' }] });
+    const iceServers = inlineIce || await fetchIceServers();
+    const pc = new RTCPeerConnection({ iceServers });
     peers.set(peerId, pc);
-    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    const activeStream = txStream || rawStream;
+    activeStream.getTracks().forEach((track) => pc.addTrack(track, activeStream));
 
     pc.onicecandidate = (e) => {
       if (e.candidate && ws?.readyState === WebSocket.OPEN) {
@@ -249,7 +412,11 @@
         }
       } else if (states.includes('failed') || states.includes('disconnected')) {
         setStatus('RECONNECTING', 'warn');
+        setQuality('POOR', 'warn');
         previewBox.classList.remove('onair');
+        if (pc.connectionState === 'failed' && typeof pc.restartIce === 'function') {
+          pc.restartIce();
+        }
       }
     };
 
@@ -272,8 +439,8 @@
   function startStatsMonitor() {
     clearInterval(statsTimer);
     statsTimer = setInterval(async () => {
-      const vTrack = stream?.getVideoTracks()[0];
-      const settings = vTrack ? vTrack.getSettings() : {};
+      const vTrack = rawStream?.getVideoTracks()[0];
+      const s = vTrack ? vTrack.getSettings() : {};
       let kbps = 0;
       let rttMs = 0;
       let loss = 0;
@@ -298,17 +465,32 @@
           });
         }
       }
-      telemetryText.textContent = `${settings.width || 0}x${settings.height || 0} • ${Math.round(settings.frameRate || 0)}fps • ${kbps} kbps • RTT ${rttMs}ms • Loss ${loss}`;
+
+      if (peers.size > 0) {
+        if (loss > 15 || rttMs > 250) setQuality('POOR', 'warn');
+        else if (loss > 4 || rttMs > 120) setQuality('FAIR', 'warn');
+        else if (rttMs > 50 || loss > 0) setQuality('GOOD', 'ok');
+        else setQuality('EXCELLENT', 'ok');
+      }
+      telemetryText.textContent = `${s.width || 0}x${s.height || 0} • ${Math.round(s.frameRate || 0)}fps • ${kbps} kbps • RTT ${rttMs}ms • Loss ${loss}`;
     }, 1000);
   }
 
   function stopEverything(reason) {
     userStopped = true;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     clearInterval(statsTimer);
+    clearInterval(meterTimer);
+    releaseWakeLock();
     for (const pid of Array.from(peers.keys())) closePeer(pid);
     if (ws) { ws.close(); ws = null; }
-    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    if (rawStream) { rawStream.getTracks().forEach((t) => t.stop()); rawStream = null; }
+    if (txStream) { txStream.getTracks().forEach((t) => t.stop()); txStream = null; }
     localVideo.srcObject = null;
+    actualBadge.classList.add('hidden');
+    qualityPill.classList.add('hidden');
+    audioMeterFill.style.width = '0%';
     overlay.classList.remove('hidden');
     previewBox.classList.remove('onair');
     switchCamBtn.disabled = true;
@@ -320,8 +502,19 @@
     applyLang();
   }
 
+  window.addEventListener('offline', () => {
+    setStatus('NET LOST', 'warn');
+    setQuality('OFFLINE', 'warn');
+  });
+  window.addEventListener('online', () => {
+    if (rawStream && !userStopped) {
+      reconnectAttempt = 0;
+      connectSignaling();
+    }
+  });
+
   startBtn.addEventListener('click', async () => {
-    if (stream) {
+    if (rawStream) {
       stopEverything();
       return;
     }
@@ -338,30 +531,34 @@
       startStatsMonitor();
     } catch (e) {
       startBtn.disabled = false;
-      promptTitle.textContent = ar ? 'تم رفض أو تعذر تشغيل الكاميرا' : 'Camera Permission Denied or Unavailable';
-      promptDesc.textContent = e.message;
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError');
+      promptTitle.textContent = denied
+        ? (ar ? 'تم رفض إذن الكاميرا أو الميكروفون' : 'Camera / Microphone Permission Denied')
+        : (ar ? 'تعذر فتح الكاميرا' : 'Camera Unavailable');
+      promptDesc.textContent = denied
+        ? (ar ? 'فعّل أذونات الكاميرا والميكروفون لهذا الموقع من إعدادات المتصفح ثم اضغط START CAMERA.' : 'Allow Camera & Microphone in your browser site settings, then tap START CAMERA.')
+        : (e?.message || 'Unknown camera error');
       setStatus('ERROR', 'warn');
     }
   });
 
   switchCamBtn.addEventListener('click', async () => {
-    if (!stream) return;
+    if (!rawStream) return;
     facingMode = facingMode === 'environment' ? 'user' : 'environment';
-    await acquireMedia();
-    for (const pc of peers.values()) {
-      const vTrack = stream.getVideoTracks()[0];
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && vTrack) await sender.replaceTrack(vTrack);
-    }
+    await replaceTracksOnChange();
   });
 
   muteBtn.addEventListener('click', () => {
     isMuted = !isMuted;
-    applyAudioMute();
+    applyAudioGainAndMute();
+  });
+
+  gainSlider.addEventListener('input', () => {
+    applyAudioGainAndMute();
   });
 
   torchBtn.addEventListener('click', async () => {
-    const vTrack = stream?.getVideoTracks()[0];
+    const vTrack = rawStream?.getVideoTracks()[0];
     if (!vTrack) return;
     torchOn = !torchOn;
     await vTrack.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => { torchOn = false; });
@@ -369,10 +566,11 @@
   });
 
   async function replaceTracksOnChange() {
-    if (!stream) return;
+    if (!rawStream) return;
     await acquireMedia();
-    const vTrack = stream.getVideoTracks()[0];
-    const aTrack = stream.getAudioTracks()[0];
+    const active = txStream || rawStream;
+    const vTrack = active.getVideoTracks()[0];
+    const aTrack = active.getAudioTracks()[0];
     for (const pc of peers.values()) {
       for (const s of pc.getSenders()) {
         if (s.track?.kind === 'video' && vTrack) await s.replaceTrack(vTrack);

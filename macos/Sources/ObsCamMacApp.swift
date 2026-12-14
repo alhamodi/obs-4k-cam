@@ -77,6 +77,9 @@ final class StudioViewModel: ObservableObject {
     @Published var qrTransportMode: CameraTransportType = .webrtc
     @Published var qrError: String? = nil
     @Published var qrCopiedLink: Bool = false
+    @Published var cloudUrlInput: String = ""
+    @Published var cloudApiKeyInput: String = ""
+    @Published var cloudSettingsNotice: String? = nil
 
     let previewManager = SrtVideoPreviewManager()
     let pairingManager = UniversalPairingManager()
@@ -109,6 +112,8 @@ final class StudioViewModel: ObservableObject {
         let savedPass = KeychainStore.loadObsPassword()
         obsWsPassword = savedPass
         passwordSavedInKeychain = !savedPass.isEmpty
+        cloudUrlInput = pairingManager.cloudBackendUrl
+        cloudApiKeyInput = pairingManager.savedCloudApiKey()
 
         refreshInterfaces()
         recomputeConflicts()
@@ -237,17 +242,41 @@ final class StudioViewModel: ObservableObject {
         }
     }
 
+    func saveCloudSignalingSettings() {
+        pairingManager.updateCloudCredentials(url: cloudUrlInput, apiKey: cloudApiKeyInput)
+        cloudSettingsNotice = pairingManager.isUsingCloudBackend
+            ? (isArabic ? "تم حفظ خادم الإشارات السحابي ومفتاح Keychain" : "Cloud Signaling URL & API Key saved to Keychain")
+            : (isArabic ? "تم التبديل إلى الوضع المحلي (بدون خادم سحابي)" : "Switched to Local Signaling Hub")
+        Task { await pairingManager.startHubIfNeeded() }
+    }
+
+    func clearCloudSignalingSettings() {
+        cloudUrlInput = ""
+        cloudApiKeyInput = ""
+        _ = KeychainStore.deleteCloudApiKey()
+        pairingManager.updateCloudCredentials(url: "", apiKey: "")
+        cloudSettingsNotice = isArabic ? "تم مسح إعدادات الخادم السحابي" : "Cloud Signaling settings cleared"
+        Task { await pairingManager.startHubIfNeeded() }
+    }
+
     func revokeActiveQrSession() async {
         guard let sess = activeQrSession else { return }
         await pairingManager.revokeSession(token: sess.token)
         if let idx = slots.firstIndex(where: { $0.id == sess.slotId }) {
+            let inputToRemove = slots[idx].obsBoundInputName ?? slots[idx].obsInputName
             slots[idx].activePairingToken = nil
             slots[idx].webrtcReceiverUrl = nil
             slots[idx].obsBrowserReceiverUrl = nil
             slots[idx].webrtcStats = nil
+            slots[idx].obsTelemetry = nil
+            slots[idx].obsBoundInputName = nil
+            if obsStudioState != nil {
+                let pass = obsWsPassword
+                Task { try? await ObsWebSocketClient.removeCamera(inputName: inputToRemove, password: pass) }
+            }
         }
         activeQrSession = nil
-        logEvent(category: "QR", message: "Revoked pairing session for \(sess.cameraName)")
+        logEvent(category: "QR", message: "Revoked pairing session & cleaned OBS source for \(sess.cameraName)")
         syncLifecycleStates()
     }
 
@@ -404,6 +433,10 @@ final class StudioViewModel: ObservableObject {
                 now: now
             )
             slots[idx].connectionState = state
+            slots[idx].obsTelemetry = sessionForSlot?.obsTelemetry
+            if let obsTel = sessionForSlot?.obsTelemetry, obsTel.isReceivingVideo {
+                slots[idx].diagnostics.obsSourceStatus = "OBS Live \(obsTel.width)x\(obsTel.height)@\(obsTel.fps) • Audio \(obsTel.isReceivingAudio ? "OK" : "0 pkt")"
+            }
             slots[idx].diagnostics.lastFrameAt = lastFrame
             slots[idx].diagnostics.decodedFps = decFps
             slots[idx].diagnostics.lastError = decErr
@@ -473,6 +506,7 @@ final class StudioViewModel: ObservableObject {
                     v = try await ObsWebSocketClient.addOrUpdateWebRtcCamera(
                         sceneName: slot.obsSceneName,
                         inputName: slot.obsInputName,
+                        previousInputName: slot.obsBoundInputName,
                         receiverUrl: rxUrl,
                         password: pass
                     )
@@ -483,6 +517,9 @@ final class StudioViewModel: ObservableObject {
                         srtUrl: slot.effectiveObsInputUrl,
                         password: pass
                     )
+                }
+                if let idx = slots.firstIndex(where: { $0.id == slot.id }) {
+                    slots[idx].obsBoundInputName = slot.obsInputName
                 }
                 applyVerification(v, forSlotId: slot.id)
                 obsLastError = nil
@@ -895,7 +932,7 @@ struct ContentView: View {
 @main
 struct ObsCamMacApp: App {
     var body: some Scene {
-        WindowGroup("OBS 4K Cam v3.1 Studio") {
+        WindowGroup("OBS 4K Cam v4.0 Studio") {
             ContentView()
         }
     }

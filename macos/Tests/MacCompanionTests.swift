@@ -254,7 +254,23 @@ struct MacCompanionTests {
             assignedDeviceId: nil, device: nil, tally: .none, audio: AudioChannelState(),
             telemetryHistory: [], previewMode: .obsLiveFrame, streamUrlOverride: nil, transportType: .webrtc
         )
-        check(rtcSlot.obsInputName == "OBS 4K Cam WebRTC 2 - PhoneWeb", "WebRTC OBS input name isolated from SRT sources")
+        check(rtcSlot.obsInputName == "CAM 2 — PhoneWeb", "WebRTC OBS input name uses broadcast CAM slot format isolated from SRT")
+
+        check(CloudflareTunnelUrlParser.extractQuickTunnelOrigin(from: "Posting to https://api.trycloudflare.com/tunnel") == nil, "Rejects api.trycloudflare.com")
+        check(CloudflareTunnelUrlParser.extractQuickTunnelOrigin(from: "| https://alpha-studio-123.trycloudflare.com |") == "https://alpha-studio-123.trycloudflare.com", "Extracts valid quick tunnel URL")
+
+        let obsTel = ObsReceiverTelemetry(
+            framesDecoded: 90, audioPacketsReceived: 120, audioLevel: 0.35,
+            width: 1920, height: 1080, fps: 30, bitrateKbps: 4200,
+            rttMs: 12, packetLoss: 0, connectionState: "connected", updatedAt: now
+        )
+        check(obsTel.isReceivingVideo && obsTel.isReceivingAudio, "OBS receiver telemetry confirms real video + audio")
+        let obsDead = ObsReceiverTelemetry(
+            framesDecoded: 0, audioPacketsReceived: 0, audioLevel: 0,
+            width: 0, height: 0, fps: 0, bitrateKbps: 0,
+            rttMs: 0, packetLoss: 0, connectionState: "disconnected", updatedAt: now
+        )
+        check(!obsDead.isReceivingVideo && !obsDead.isReceivingAudio, "OBS receiver telemetry false when zero frames/audio")
 
         if failures > 0 {
             fputs("MacCompanionTests FAILED with \(failures) failure(s)\n", stderr)
