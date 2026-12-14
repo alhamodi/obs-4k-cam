@@ -89,6 +89,14 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Select Xcode 26 SDK (Required by HaishinKit 2.3.3)
+        run: |
+          XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_26" ]; then
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          fi
+          xcodebuild -version
+
       - name: Parse & Build iOS Project (Unsigned Archive Verification)
         run: |
           cd ios

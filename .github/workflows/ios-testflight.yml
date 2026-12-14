@@ -41,6 +41,15 @@ jobs:
         if: steps.check_secrets.outputs.ready == 'true'
         run: brew install xcodegen
 
+      - name: Select Xcode 26 SDK (Required by HaishinKit 2.3.3)
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_26" ]; then
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          fi
+          xcodebuild -version
+
       - name: Import Apple Certificate & Provisioning Profile
         if: steps.check_secrets.outputs.ready == 'true'
         env:
