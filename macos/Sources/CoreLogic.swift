@@ -223,6 +223,8 @@ struct PairingSessionInfo: Identifiable, Hashable, Sendable {
 }
 
 enum CloudflareTunnelUrlParser {
+    static let defaultRailwayCloudUrl = "https://obs4k-signaling-production.up.railway.app"
+
     /// Extract an assigned trycloudflare quick-tunnel origin, rejecting api.trycloudflare.com.
     static func extractQuickTunnelOrigin(from logText: String) -> String? {
         let nsRange = NSRange(logText.startIndex..<logText.endIndex, in: logText)

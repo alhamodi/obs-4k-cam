@@ -2,13 +2,15 @@ import Foundation
 
 @MainActor
 final class UniversalPairingManager: ObservableObject {
+    static let defaultRailwayCloudUrl = CloudflareTunnelUrlParser.defaultRailwayCloudUrl
+
     @Published var isHubRunning = false
     @Published var localPort: Int = 9440
     @Published var tunnelHttpsUrl: String? = nil
-    @Published var tunnelStatusText: String = "Local Server Only"
+    @Published var tunnelStatusText: String = "Cloud Signaling Configured"
     @Published var hubError: String? = nil
     @Published var turnConfigured: Bool = false
-    @Published var cloudBackendUrl: String = UserDefaults.standard.string(forKey: "cloudSignalingUrl") ?? "" {
+    @Published var cloudBackendUrl: String = UserDefaults.standard.string(forKey: "cloudSignalingUrl") ?? defaultRailwayCloudUrl {
         didSet {
             UserDefaults.standard.set(cloudBackendUrl, forKey: "cloudSignalingUrl")
         }
@@ -56,8 +58,11 @@ final class UniversalPairingManager: ObservableObject {
         cloudBackendUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
         cloudApiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         _ = KeychainStore.saveCloudApiKey(cloudApiKey)
-        if let base = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
-            tunnelStatusText = "Cloud Signaling: \(base)"
+        if let base = normalizedCloudBaseUrl {
+            stopHub()
+            tunnelStatusText = cloudApiKey.isEmpty
+                ? "Cloud URL Set — Enter Admin Token in Settings"
+                : "Cloud Signaling: \(base)"
         }
     }
 
@@ -78,7 +83,13 @@ final class UniversalPairingManager: ObservableObject {
     }
 
     func startHubIfNeeded() async {
-        if let base = normalizedCloudBaseUrl, !cloudApiKey.isEmpty {
+        if let base = normalizedCloudBaseUrl {
+            if cloudApiKey.isEmpty {
+                stopHub()
+                hubError = "Cloud API Key (STUDIO_ADMIN_TOKEN) required for \(base)"
+                tunnelStatusText = "Cloud URL Set — Enter Admin Token in Settings"
+                return
+            }
             await checkCloudHealth(base: base)
             return
         }
@@ -352,8 +363,7 @@ final class UniversalPairingManager: ObservableObject {
         let cwd = FileManager.default.currentDirectoryPath
         let devPaths = [
             "\(cwd)/web/server/signaling_server.py",
-            "\(cwd)/../web/server/signaling_server.py",
-            "/Users/abdulrahmansalimalhamodi/.gemini/antigravity/scratch/obs-srt-cam/web/server/signaling_server.py"
+            "\(cwd)/../web/server/signaling_server.py"
         ]
         return devPaths.first { FileManager.default.fileExists(atPath: $0) }
     }

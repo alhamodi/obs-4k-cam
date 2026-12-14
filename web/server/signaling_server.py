@@ -27,6 +27,15 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("image/svg+xml", ".svg")
 
 
+def resolve_client_ip(headers, remote_addr: str) -> str:
+    xff = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for") or ""
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    return remote_addr
+
+
 def encode_ws_frame(opcode: int, payload: bytes) -> bytes:
     length = len(payload)
     first = 0x80 | (opcode & 0x0F)
@@ -141,6 +150,29 @@ class SignalingHubState:
         if session["status"] != "revoked" and time.time() > session["expiresAtMs"] / 1000.0 and session["phoneSocket"] is None:
             session["status"] = "expired"
 
+    def prune_stale(self, now: float = None) -> int:
+        now = now if now is not None else time.time()
+        removed = 0
+        with self.lock:
+            to_delete = []
+            for tok, s in self.sessions.items():
+                self.refresh_expiry(s)
+                if (
+                    s["status"] in ("revoked", "expired")
+                    and s["phoneSocket"] is None
+                    and not s["viewers"]
+                    and (now - s["expiresAtMs"] / 1000.0) > 3600.0
+                ):
+                    to_delete.append(tok)
+            for tok in to_delete:
+                self.sessions.pop(tok, None)
+                removed += 1
+            for bucket in (self.rate_buckets, self.auth_fail_buckets):
+                stale_ips = [ip for ip, hits in bucket.items() if not hits or (now - hits[-1]) > 120.0]
+                for ip in stale_ips:
+                    bucket.pop(ip, None)
+        return removed
+
     def public_view(self, s: dict) -> dict:
         self.refresh_expiry(s)
         srt_host = s.get("srtHost") or ""
@@ -220,14 +252,19 @@ def make_handler(hub: SignalingHubState):
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Studio-Auth")
             self.send_header("Vary", "Origin")
 
+        def send_security_headers(self):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+                self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
         def send_json(self, code: int, obj: dict):
             raw = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_security_headers()
             self.send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
@@ -257,8 +294,7 @@ def make_handler(hub: SignalingHubState):
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store" if full.endswith(".html") else "public, max-age=300")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_security_headers()
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: https:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:;",
@@ -267,7 +303,7 @@ def make_handler(hub: SignalingHubState):
             self.wfile.write(data)
 
         def do_POST(self):
-            ip = self.client_address[0]
+            ip = resolve_client_ip(self.headers, self.client_address[0])
             if hub.check_rate_limit(hub.rate_buckets, ip, hub.max_reqs_per_min):
                 self.send_json(429, {"error": "Rate limit exceeded"})
                 return
@@ -279,24 +315,29 @@ def make_handler(hub: SignalingHubState):
                 return
 
             if parsed.path == "/api/sessions":
+                hub.prune_stale()
                 length = min(65536, int(self.headers.get("Content-Length", "0") or 0))
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf-8") or "{}")
-                except Exception:
-                    self.send_json(400, {"error": "Invalid JSON"})
+                    if not isinstance(body, dict):
+                        raise ValueError("JSON body must be an object")
+                    ttl = min(3600, max(1, int(body.get("ttlSeconds", 300))))
+                    slot_num = int(body.get("slotNumber", 1))
+                    srt_port = int(body.get("srtPort", 9000))
+                except (ValueError, TypeError) as exc:
+                    self.send_json(400, {"error": f"Invalid session parameters: {exc}"})
                     return
                 token = secrets.token_urlsafe(24)
-                ttl = min(3600, max(1, int(body.get("ttlSeconds", 300))))
                 now_ms = int(time.time() * 1000)
                 session = {
                     "token": token,
-                    "slotId": str(body.get("slotId", "cam-1")),
-                    "slotNumber": int(body.get("slotNumber", 1)),
+                    "slotId": str(body.get("slotId", "cam-1"))[:64],
+                    "slotNumber": slot_num,
                     "cameraName": str(body.get("cameraName", "Camera 1"))[:64],
                     "studioName": str(body.get("studioName", "OBS 4K Cam Studio"))[:64],
-                    "srtHost": str(body.get("srtHost", "")),
-                    "srtPort": int(body.get("srtPort", 9000)),
+                    "srtHost": str(body.get("srtHost", ""))[:128],
+                    "srtPort": srt_port,
                     "createdAtMs": now_ms,
                     "expiresAtMs": now_ms + ttl * 1000,
                     "status": "waiting",
@@ -342,13 +383,14 @@ def make_handler(hub: SignalingHubState):
             self.send_json(404, {"error": "Unknown endpoint"})
 
         def do_GET(self):
-            ip = self.client_address[0]
+            ip = resolve_client_ip(self.headers, self.client_address[0])
             if hub.check_rate_limit(hub.rate_buckets, ip, hub.max_reqs_per_min):
                 self.send_json(429, {"error": "Rate limit exceeded"})
                 return
 
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path in ("/health", "/healthz"):
+                hub.prune_stale()
                 self.send_json(200, {
                     "ok": True,
                     "version": "4.0.0",
@@ -467,9 +509,12 @@ def make_handler(hub: SignalingHubState):
 
             with hub.lock:
                 if role == "phone":
+                    if not device_id or len(device_id) > 128:
+                        close_ws(conn, write_lock, 4003, "Missing or invalid deviceId")
+                        return
                     bound_id = session.get("boundDeviceId")
                     # Anti-reuse lock: once bound to a phone deviceId, reject any other device even after disconnect.
-                    if bound_id and (not device_id or device_id != bound_id):
+                    if bound_id and device_id != bound_id:
                         close_ws(conn, write_lock, 4003, "Pairing session locked to another device")
                         return
                     existing = session["phoneSocket"]
@@ -584,7 +629,7 @@ def make_handler(hub: SignalingHubState):
 
                         with hub.lock:
                             if role == "phone":
-                                if msg.get("type") == "live-state" and msg.get("state"):
+                                if msg.get("type") == "live-state" and msg.get("state") in ("connecting", "live", "reconnecting"):
                                     session["status"] = str(msg["state"])
                                 to_pid = msg.get("toPeerId")
                                 if to_pid and to_pid in session["viewers"]:
@@ -606,6 +651,8 @@ def make_handler(hub: SignalingHubState):
                                         "rttMs": int(msg.get("rttMs", 0) or 0),
                                         "packetLoss": int(msg.get("packetLoss", 0) or 0),
                                         "connectionState": str(msg.get("connectionState", "new")),
+                                        "iceConnectionState": str(msg.get("iceConnectionState", "new")),
+                                        "iceGatheringState": str(msg.get("iceGatheringState", "new")),
                                         "updatedAtMs": int(time.time() * 1000),
                                     }
                                     if role == "obs":
@@ -681,7 +728,12 @@ if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "9440"))
     httpd, hub, actual_port = start_server(host=host, port=port)
-    sys.stdout.write(json.dumps({"ready": True, "version": "4.0.0", "host": host, "port": actual_port, "adminToken": hub.admin_token}) + "\n")
+    env_configured = bool(os.environ.get("STUDIO_ADMIN_TOKEN") or os.environ.get("STUDIO_API_KEY"))
+    startup_info = {"ready": True, "version": "4.0.0", "host": host, "port": actual_port, "adminTokenConfigured": True}
+    if not env_configured:
+        # Local ephemeral subprocess mode: Swift reads this stdout line once over pipe.
+        startup_info["adminToken"] = hub.admin_token
+    sys.stdout.write(json.dumps(startup_info) + "\n")
     sys.stdout.flush()
 
     stop_event = threading.Event()

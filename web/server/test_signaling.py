@@ -222,10 +222,73 @@ def main():
         code, _, _ = http_req(f"{base}/api/pair-info/{etok}")
         assert code == 410, f"Expected 410 after TTL expiry, got {code}"
 
-        # 8. Rate limiting (HTTP 429)
+        # 8. Input validation + live-state whitelist + missing deviceId rejection + X-Forwarded-For rate limit
+        code, _, _ = http_req(
+            f"{base}/api/sessions",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Studio-Auth": hub.admin_token},
+            body={"slotNumber": "not-an-int"},
+        )
+        assert code == 400, f"Expected 400 for invalid slotNumber, got {code}"
+
+        code, ttxt, _ = http_req(
+            f"{base}/api/sessions",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Studio-Auth": hub.admin_token},
+            body={"slotId": "cam-val", "slotNumber": 3, "cameraName": "ValTest", "ttlSeconds": 60},
+        )
+        assert code == 201
+        vtok = json.loads(ttxt)["token"]
+
+        # Reject missing deviceId on role=phone
+        md_sock, md_rem = open_ws(port, f"/ws/signal?token={vtok}&role=phone&deviceName=NoId")
+        md_box = [md_rem]
+        mkind, mcode = ws_recv(md_sock, md_box)
+        assert mkind == "CLOSE" and mcode == 4003, f"Expected 4003 for missing deviceId, got {mkind} {mcode}"
+        md_sock.close()
+
+        # Bind valid deviceId and verify live-state whitelist blocks arbitrary status
+        vp_sock, vp_rem = open_ws(port, f"/ws/signal?token={vtok}&role=phone&deviceId=valid-dev-1")
+        vp_box = [vp_rem]
+        assert ws_recv(vp_sock, vp_box)[1]["type"] == "welcome"
+        ws_send(vp_sock, {"type": "live-state", "state": "hacked_status"})
+        time.sleep(0.05)
+        code, st2, _ = http_req(f"{base}/api/sessions", headers={"X-Studio-Auth": hub.admin_token})
+        s_val = next(x for x in json.loads(st2)["sessions"] if x["token"] == vtok)
+        assert s_val["status"] == "connecting", f"Arbitrary live-state was not filtered: {s_val['status']}"
+        ws_send(vp_sock, {"type": "live-state", "state": "live"})
+        time.sleep(0.05)
+        code, st3, _ = http_req(f"{base}/api/sessions", headers={"X-Studio-Auth": hub.admin_token})
+        s_val2 = next(x for x in json.loads(st3)["sessions"] if x["token"] == vtok)
+        assert s_val2["status"] == "live"
+        vp_sock.close()
+
+        # X-Forwarded-For per-client isolation + HSTS header on HTTPS proxy
+        c_ok, _, hdr_hsts = http_req(f"{base}/healthz", headers={"X-Forwarded-For": "203.0.113.55", "X-Forwarded-Proto": "https"})
+        assert c_ok == 200 and "Strict-Transport-Security" in hdr_hsts
+
+        # Startup stdout must omit adminToken when STUDIO_ADMIN_TOKEN is provided via env
+        import subprocess, sys, os
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(os.path.dirname(__file__), "signaling_server.py")],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "HOST": "127.0.0.1", "PORT": "0", "STUDIO_ADMIN_TOKEN": "env_secret_must_not_print", "DISABLE_PARENT_WATCHDOG": "1"},
+            text=True,
+        )
+        try:
+            first_line = proc.stdout.readline().strip()
+            boot = json.loads(first_line)
+            assert boot.get("ready") is True and boot.get("adminTokenConfigured") is True
+            assert "adminToken" not in boot and "env_secret_must_not_print" not in first_line
+        finally:
+            proc.terminate()
+            proc.wait(timeout=3)
+
+        # 9. Rate limiting (HTTP 429) on proxy-forwarded IP
         hit429 = False
         for _ in range(95):
-            rc, _, _ = http_req(f"{base}/health")
+            rc, _, _ = http_req(f"{base}/health", headers={"X-Forwarded-For": "198.51.100.77"})
             if rc == 429:
                 hit429 = True
                 break

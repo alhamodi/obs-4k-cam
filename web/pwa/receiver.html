@@ -35,6 +35,7 @@
     let pc = null;
     let ws = null;
     let prevBytes = 0;
+    let terminalClosed = false;
 
     function postStatsToNative(payload) {
       try {
@@ -71,6 +72,7 @@
           waitLabel.textContent = msg.phoneOnline ? 'Negotiating WebRTC video…' : 'QR Ready — waiting for phone to tap START CAMERA';
         } else if (msg.type === 'offer') {
           if (pc) pc.close();
+          prevBytes = 0;
           const iceServers = await fetchIceServers(welcomeIce);
           pc = new RTCPeerConnection({ iceServers });
           pc.ontrack = (e) => {
@@ -84,12 +86,15 @@
               ws.send(JSON.stringify({ type: 'ice-candidate', candidate: e.candidate }));
             }
           };
-          pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          const handleState = () => {
+            if (!pc) return;
+            if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
               waitingBox.classList.remove('hidden');
-              waitLabel.textContent = `WebRTC ${pc.connectionState} — reconnecting…`;
+              waitLabel.textContent = `WebRTC ${pc.connectionState} (ICE: ${pc.iceConnectionState}) — reconnecting…`;
             }
           };
+          pc.onconnectionstatechange = handleState;
+          pc.oniceconnectionstatechange = handleState;
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -111,18 +116,26 @@
             bitrateKbps: 0,
             rttMs: 0,
             packetLoss: 0,
-            connectionState: 'disconnected'
+            connectionState: 'disconnected',
+            iceConnectionState: 'disconnected',
+            iceGatheringState: 'complete'
           };
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(zeroSnap));
           postStatsToNative(zeroSnap);
         } else if (msg.type === 'session-revoked') {
+          terminalClosed = true;
           waitingBox.classList.remove('hidden');
           waitLabel.textContent = 'Session revoked by studio';
           if (pc) pc.close();
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
+        if (terminalClosed || ev.code === 4003 || ev.code === 4009) {
+          waitingBox.classList.remove('hidden');
+          if (ev.reason) waitLabel.textContent = ev.reason;
+          return;
+        }
         setTimeout(connect, 2000);
       };
     }
@@ -172,7 +185,9 @@
         bitrateKbps: kbps,
         rttMs,
         packetLoss,
-        connectionState: pc.connectionState || 'new'
+        connectionState: pc.connectionState || 'new',
+        iceConnectionState: pc.iceConnectionState || 'new',
+        iceGatheringState: pc.iceGatheringState || 'new'
       };
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(telemetry));

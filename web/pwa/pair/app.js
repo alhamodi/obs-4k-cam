@@ -55,13 +55,20 @@
   let statsTimer = null;
   let meterTimer = null;
   let ttlTimer = null;
+  let mediaConfirmed = false;
   const peers = new Map();
   const prevBytesSent = new Map();
   const deviceId = (() => {
     const key = 'obs4k_web_dev_id';
     let id = localStorage.getItem(key);
     if (!id) {
-      id = 'web-' + Math.random().toString(36).slice(2, 10);
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(12);
+        window.crypto.getRandomValues(bytes);
+        id = 'web-' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      } else {
+        id = 'web-' + Math.random().toString(36).slice(2, 12);
+      }
       localStorage.setItem(key, id);
     }
     return id;
@@ -402,23 +409,40 @@
       }
     };
 
-    pc.onconnectionstatechange = () => {
+    const updateConnStatus = async () => {
       const states = Array.from(peers.values()).map((p) => p.connectionState);
-      if (states.includes('connected')) {
-        setStatus('LIVE', 'live');
-        previewBox.classList.add('onair');
-        if (ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'live-state', state: 'live' }));
+      const iceStates = Array.from(peers.values()).map((p) => p.iceConnectionState);
+      if (states.includes('connected') || iceStates.includes('connected') || iceStates.includes('completed')) {
+        if (mediaConfirmed) {
+          setStatus('LIVE', 'live');
+          previewBox.classList.add('onair');
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'live-state', state: 'live' }));
+          }
+        } else {
+          setStatus('CONNECTED', 'ok');
         }
-      } else if (states.includes('failed') || states.includes('disconnected')) {
+      } else if (states.includes('failed') || iceStates.includes('failed')) {
+        mediaConfirmed = false;
         setStatus('RECONNECTING', 'warn');
         setQuality('POOR', 'warn');
         previewBox.classList.remove('onair');
-        if (pc.connectionState === 'failed' && typeof pc.restartIce === 'function') {
-          pc.restartIce();
+        if (ws?.readyState === WebSocket.OPEN) {
+          try {
+            const restartOffer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(restartOffer);
+            ws.send(JSON.stringify({ type: 'offer', toPeerId: peerId, sdp: pc.localDescription }));
+          } catch {}
         }
+      } else if (states.includes('disconnected') || iceStates.includes('disconnected')) {
+        setStatus('RECONNECTING', 'warn');
+        setQuality('POOR', 'warn');
+        previewBox.classList.remove('onair');
       }
     };
+
+    pc.onconnectionstatechange = updateConnStatus;
+    pc.oniceconnectionstatechange = updateConnStatus;
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -455,6 +479,14 @@
               const prev = prevBytesSent.get(pid) || stat.bytesSent || 0;
               kbps = Math.max(0, Math.round(((stat.bytesSent - prev) * 8) / 1000));
               prevBytesSent.set(pid, stat.bytesSent || 0);
+              if ((stat.framesEncoded || 0) > 0 && !mediaConfirmed && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) {
+                mediaConfirmed = true;
+                setStatus('LIVE', 'live');
+                previewBox.classList.add('onair');
+                if (ws?.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'live-state', state: 'live' }));
+                }
+              }
             }
             if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.currentRoundTripTime) {
               rttMs = Math.round(stat.currentRoundTripTime * 1000);
@@ -478,6 +510,7 @@
 
   function stopEverything(reason) {
     userStopped = true;
+    mediaConfirmed = false;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     clearInterval(statsTimer);

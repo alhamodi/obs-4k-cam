@@ -272,6 +272,10 @@ struct MacCompanionTests {
         )
         check(!obsDead.isReceivingVideo && !obsDead.isReceivingAudio, "OBS receiver telemetry false when zero frames/audio")
 
+        let parsedRailway = QrPairingUrlParser.parse("\(CloudflareTunnelUrlParser.defaultRailwayCloudUrl)/pair/TOK_RAILWAY")
+        check(parsedRailway?.token == "TOK_RAILWAY" && parsedRailway?.signalBaseUrl == CloudflareTunnelUrlParser.defaultRailwayCloudUrl, "Parses default Railway Cloud pairing URL cleanly")
+        check(!CloudflareTunnelUrlParser.defaultRailwayCloudUrl.contains("trycloudflare.com"), "Default Cloud URL never points to temporary trycloudflare tunnel")
+
         if failures > 0 {
             fputs("MacCompanionTests FAILED with \(failures) failure(s)\n", stderr)
             exit(1)
