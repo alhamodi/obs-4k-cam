@@ -207,8 +207,30 @@ enum ObsWebSocketClient {
         latencyMs: Int,
         wsPort: Int = 4455,
         password: String = "",
-        sceneName: String? = nil
+        sceneName: String? = nil,
+        inputUrlOverride: String? = nil
     ) async throws -> String {
+        let srtUrl = inputUrlOverride ?? SrtUrlBuilder.listenerUrl(port: srtPort, latencyMs: latencyMs)
+        let v = try await addOrUpdateCamera(
+            sceneName: sceneName,
+            inputName: inputName,
+            srtUrl: srtUrl,
+            wsPort: wsPort,
+            password: password
+        )
+        let sceneLabel = sceneName ?? "Active Scene"
+        return v.attachedToScene
+            ? "تم ربط والتحقق من \"\(inputName)\" في \"\(sceneLabel)\" (\(v.mediaState))"
+            : "تم تحديث المصدر \"\(inputName)\""
+    }
+
+    static func addOrUpdateCamera(
+        sceneName: String? = nil,
+        inputName: String,
+        srtUrl: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws -> ObsMediaVerification {
         let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
         defer {
             task.cancel(with: .goingAway, reason: nil)
@@ -229,7 +251,6 @@ enum ObsWebSocketClient {
             targetScene = (sceneResp["responseData"] as? [String: Any])?["currentProgramSceneName"] as? String ?? ""
         }
 
-        let srtUrl = SrtUrlBuilder.listenerUrl(port: srtPort, latencyMs: latencyMs)
         let inputSettings: [String: Any] = [
             "is_local_file": false,
             "input": srtUrl,
@@ -260,7 +281,19 @@ enum ObsWebSocketClient {
                 id: "update-1"
             )
             try assertSuccess(updateResp)
-            return "تم تحديث المصدر \"\(inputName)\" (Port \(srtPort))"
+
+            if !targetScene.isEmpty {
+                try await ensureSceneItemAttachedAndEnabled(task: task, sceneName: targetScene, sourceName: inputName)
+            }
+            _ = try? await sendRequest(
+                task: task,
+                type: "TriggerMediaInputAction",
+                data: [
+                    "inputName": inputName,
+                    "mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+                ],
+                id: "restart-1"
+            )
         } else {
             guard !targetScene.isEmpty else {
                 throw ObsWebSocketError.requestFailed("لم يتم العثور على مشهد نشط في OBS")
@@ -278,8 +311,181 @@ enum ObsWebSocketClient {
                 id: "create-1"
             )
             try assertSuccess(createResp)
-            return "تمت إضافة \"\(inputName)\" إلى مشهد \"\(targetScene)\" (Port \(srtPort))"
         }
+
+        return try await verifyCameraSourceInternal(
+            task: task,
+            sceneName: targetScene,
+            inputName: inputName
+        )
+    }
+
+    static func verifyCameraSource(
+        sceneName: String,
+        inputName: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws -> ObsMediaVerification {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+        return try await verifyCameraSourceInternal(task: task, sceneName: sceneName, inputName: inputName)
+    }
+
+    static func restartCameraSource(
+        inputName: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+        let resp = try await sendRequest(
+            task: task,
+            type: "TriggerMediaInputAction",
+            data: [
+                "inputName": inputName,
+                "mediaAction": "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+            ],
+            id: "restart-only-1"
+        )
+        try assertSuccess(resp)
+    }
+
+    static func removeCamera(
+        inputName: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+        let resp = try await sendRequest(
+            task: task,
+            type: "RemoveInput",
+            data: ["inputName": inputName],
+            id: "remove-1"
+        )
+        try assertSuccess(resp)
+    }
+
+    private static func ensureSceneItemAttachedAndEnabled(
+        task: URLSessionWebSocketTask,
+        sceneName: String,
+        sourceName: String
+    ) async throws {
+        let listResp = try await sendRequest(
+            task: task,
+            type: "GetSceneItemList",
+            data: ["sceneName": sceneName],
+            id: "items-attach-1"
+        )
+        let items = ((listResp["responseData"] as? [String: Any])?["sceneItems"] as? [[String: Any]]) ?? []
+        if let existing = items.first(where: { ($0["sourceName"] as? String) == sourceName }) {
+            let enabled = (existing["sceneItemEnabled"] as? Bool) ?? true
+            if !enabled, let itemId = existing["sceneItemId"] as? Int {
+                _ = try? await sendRequest(
+                    task: task,
+                    type: "SetSceneItemEnabled",
+                    data: [
+                        "sceneName": sceneName,
+                        "sceneItemId": itemId,
+                        "sceneItemEnabled": true
+                    ],
+                    id: "enable-item-1"
+                )
+            }
+        } else {
+            let createItemResp = try await sendRequest(
+                task: task,
+                type: "CreateSceneItem",
+                data: [
+                    "sceneName": sceneName,
+                    "sourceName": sourceName,
+                    "sceneItemEnabled": true
+                ],
+                id: "create-item-1"
+            )
+            try assertSuccess(createItemResp)
+        }
+    }
+
+    private static func verifyCameraSourceInternal(
+        task: URLSessionWebSocketTask,
+        sceneName: String,
+        inputName: String
+    ) async throws -> ObsMediaVerification {
+        let settingsResp = try await sendRequest(
+            task: task,
+            type: "GetInputSettings",
+            data: ["inputName": inputName],
+            id: "v-settings"
+        )
+        let inputExists = ((settingsResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true
+        let settingsDict = (settingsResp["responseData"] as? [String: Any])?["inputSettings"] as? [String: Any]
+        let configuredUrl = settingsDict?["input"] as? String ?? ""
+
+        var attachedToScene = false
+        var sceneItemEnabled = false
+        if !sceneName.isEmpty {
+            let itemsResp = try await sendRequest(
+                task: task,
+                type: "GetSceneItemList",
+                data: ["sceneName": sceneName],
+                id: "v-items"
+            )
+            let items = ((itemsResp["responseData"] as? [String: Any])?["sceneItems"] as? [[String: Any]]) ?? []
+            if let match = items.first(where: { ($0["sourceName"] as? String) == inputName }) {
+                attachedToScene = true
+                sceneItemEnabled = (match["sceneItemEnabled"] as? Bool) ?? true
+            }
+        }
+
+        let mediaResp = try await sendRequest(
+            task: task,
+            type: "GetMediaInputStatus",
+            data: ["inputName": inputName],
+            id: "v-media"
+        )
+        let mediaOk = ((mediaResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true
+        let mediaState = mediaOk
+            ? ((mediaResp["responseData"] as? [String: Any])?["mediaState"] as? String ?? "OBS_MEDIA_STATE_NONE")
+            : "UNAVAILABLE"
+
+        let shotResp = try await sendRequest(
+            task: task,
+            type: "GetSourceScreenshot",
+            data: [
+                "sourceName": inputName,
+                "imageFormat": "png",
+                "imageWidth": 160
+            ],
+            id: "v-shot"
+        )
+        var hasPng = false
+        if ((shotResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true,
+           let rawImg = (shotResp["responseData"] as? [String: Any])?["imageData"] as? String {
+            let b64 = rawImg.replacingOccurrences(of: "data:image/png;base64,", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = Data(base64Encoded: b64) {
+                hasPng = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
+            }
+        }
+
+        return ObsMediaVerification(
+            inputExists: inputExists,
+            attachedToScene: attachedToScene,
+            sceneItemEnabled: sceneItemEnabled,
+            mediaState: mediaState,
+            hasNonBlankFrame: hasPng,
+            configuredInputUrl: configuredUrl
+        )
     }
 
     static func setStudioModeEnabled(_ enabled: Bool, wsPort: Int = 4455, password: String = "") async throws {

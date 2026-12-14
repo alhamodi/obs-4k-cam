@@ -170,6 +170,59 @@ struct MacCompanionTests {
         let batch2 = JpegFrameScanner.extractJpegFrames(from: &streamBuf)
         check(batch2.count == 1 && batch2[0] == fakeJpeg2 && streamBuf.isEmpty, "MJPEG scanner extracts split JPEG 2 cleanly")
 
+        // 13. v3.1 Relay Port Math + Strict 9-State Lifecycle Gating
+        check(SrtUrlBuilder.relayPort(forSrtPort: 9000) == 10000, "Relay port 9000 -> 10000")
+        check(SrtUrlBuilder.relayPort(forSrtPort: 9006) == 10006, "Relay port 9006 -> 10006")
+        check(SrtUrlBuilder.udpRelayObsUrl(relayPort: 10000).contains("udp://127.0.0.1:10000"), "UDP relay OBS URL formatted")
+
+        let stateDiscovered = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: true, isReceiverRunning: false, lastBytesAt: nil, lastFrameAt: nil,
+            hasError: false, routingMode: .studioRelay, obsVerification: nil, now: now
+        )
+        check(stateDiscovered == .discovered, "Heartbeat alone is DISCOVERED (never LIVE/CONNECTED)")
+
+        let stateDecoding = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: true, isReceiverRunning: true, lastBytesAt: now, lastFrameAt: nil,
+            hasError: false, routingMode: .studioRelay, obsVerification: nil, now: now
+        )
+        check(stateDecoding == .decoding, "Incoming bytes without decoded frame yet is DECODING")
+
+        let stateLive = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: true, isReceiverRunning: true, lastBytesAt: now, lastFrameAt: now,
+            hasError: false, routingMode: .studioRelay, obsVerification: nil, now: now
+        )
+        check(stateLive == .live, "Recent decoded frame (<3s) promotes state to LIVE")
+
+        let stateTimeout = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: true, isReceiverRunning: true, lastBytesAt: now.addingTimeInterval(-6),
+            lastFrameAt: now.addingTimeInterval(-6), hasError: false, routingMode: .studioRelay, obsVerification: nil, now: now
+        )
+        check(stateTimeout == .reconnecting, "Frame stall (>3s) drops LIVE to RECONNECTING")
+
+        let stateError = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: true, isReceiverRunning: true, lastBytesAt: now, lastFrameAt: now,
+            hasError: true, routingMode: .studioRelay, obsVerification: nil, now: now
+        )
+        check(stateError == .error, "Decoder error transitions immediately to ERROR")
+
+        // 14. Shared-Memory Frame Bridge Write/Read Round-Trip + Clear
+        let testBgra = Data(repeating: 0xAA, count: 64 * 36 * 4)
+        let wrote = DirectSRTFrameBridge.writeFrame(cameraIndex: 1, bgraData: testBgra, width: 64, height: 36, timestampNs: 123456)
+        let readBack = DirectSRTFrameBridge.readFrame(cameraIndex: 1)
+        check(wrote && readBack?.width == 64 && readBack?.height == 36 && readBack?.bgraData == testBgra, "Virtual Camera POSIX mmap bridge writes and reads BGRA frames")
+        DirectSRTFrameBridge.clear(cameraIndex: 1)
+        check(DirectSRTFrameBridge.readFrame(cameraIndex: 1) == nil, "Virtual Camera bridge clears shared file on stop")
+
+        // 15. SystemPerformanceMonitor & DiagnosticsExporter
+        let perf = SystemPerformanceMonitor.capture()
+        check(perf.totalRamGb > 0 && perf.appMemoryMb >= 0, "Real host memory and process RSS captured")
+        let exported = DiagnosticsExporter.formatReport(
+            slots: slots, conflicts: [], obsConnected: false, obsVersion: "-",
+            virtualCamStatus: "Blocked", udpActive: true, firewallSummary: "Enabled",
+            perf: perf, events: []
+        )
+        check(exported.contains("OBS 4K Cam v3.1.0") && exported.contains("CAM 1"), "DiagnosticsExporter formats markdown diagnostic snapshot")
+
         if failures > 0 {
             fputs("MacCompanionTests FAILED with \(failures) failure(s)\n", stderr)
             exit(1)

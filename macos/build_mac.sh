@@ -8,9 +8,22 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 TEST_BIN="$BUILD_DIR/MacCompanionTests"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
-DMG_PATH="$BUILD_DIR/OBS-4K-Cam-v3.0.0-macOS.dmg"
+DMG_PATH="$BUILD_DIR/OBS-4K-Cam-v3.1.0-macOS.dmg"
 
 mkdir -p "$BUILD_DIR"
+
+echo "==> Typechecking CoreMediaIO Virtual Camera Extension..."
+swiftc -parse-as-library -typecheck \
+  -target arm64-apple-macos13.0 \
+  -swift-version 5 \
+  -framework AppKit \
+  -framework CoreMediaIO \
+  -framework CoreVideo \
+  -framework CoreMedia \
+  -framework SystemExtensions \
+  "$ROOT_DIR/VirtualCameraExtension/SharedFrameBridge.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/DirectSRTCameraProvider.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/ExtensionManager.swift"
 
 echo "==> Running macOS Studio unit tests..."
 swiftc -O -parse-as-library \
@@ -18,16 +31,19 @@ swiftc -O -parse-as-library \
   -swift-version 5 \
   -framework AppKit \
   -framework CryptoKit \
+  -framework SystemExtensions \
   "$ROOT_DIR/Sources/CoreLogic.swift" \
   "$ROOT_DIR/Sources/CameraRegistry.swift" \
   "$ROOT_DIR/Sources/UdpDiscoveryResponder.swift" \
   "$ROOT_DIR/Sources/ObsWebSocketClient.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/SharedFrameBridge.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/ExtensionManager.swift" \
   "$ROOT_DIR/Sources/SrtVideoPreviewEngine.swift" \
   "$ROOT_DIR/Tests/MacCompanionTests.swift" \
   -o "$TEST_BIN"
 "$TEST_BIN"
 
-echo "==> Building OBS 4K Cam.app (v3.0.0 Studio)..."
+echo "==> Building OBS 4K Cam.app (v3.1.0 Broadcast Studio)..."
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR"
 cp "$ROOT_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"
@@ -41,13 +57,18 @@ swiftc -O -parse-as-library \
   -framework CoreImage \
   -framework CryptoKit \
   -framework Security \
+  -framework SystemExtensions \
+  -framework UniformTypeIdentifiers \
   "$ROOT_DIR/Sources/KeychainStore.swift" \
   "$ROOT_DIR/Sources/CoreLogic.swift" \
   "$ROOT_DIR/Sources/CameraRegistry.swift" \
   "$ROOT_DIR/Sources/UdpDiscoveryResponder.swift" \
   "$ROOT_DIR/Sources/ObsWebSocketClient.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/SharedFrameBridge.swift" \
+  "$ROOT_DIR/VirtualCameraExtension/ExtensionManager.swift" \
   "$ROOT_DIR/Sources/SrtVideoPreviewEngine.swift" \
-  "$ROOT_DIR/Sources/StudioViews.swift" \
+  "$ROOT_DIR/Sources/DesignSystem.swift" \
+  "$ROOT_DIR/Sources/StudioNavigationViews.swift" \
   "$ROOT_DIR/Sources/ObsCamMacApp.swift" \
   -o "$MACOS_DIR/OBS4KCam"
 
@@ -60,9 +81,9 @@ rm -rf "$DMG_STAGE" "$DMG_PATH"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "OBS 4K Cam v3.0.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+hdiutil create -volname "OBS 4K Cam v3.1.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 rm -rf "$DMG_STAGE"
 
-(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-v3.0.0-macOS.dmg" > "SHA256SUMS.txt")
+(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-v3.1.0-macOS.dmg" > "SHA256SUMS.txt")
 echo "Built & verified: $APP_DIR"
 echo "DMG ready: $DMG_PATH"

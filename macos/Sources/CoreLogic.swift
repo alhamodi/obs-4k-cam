@@ -36,6 +36,184 @@ enum SrtUrlBuilder {
         let safePort = isValidPort(port) ? port : 9000
         return "srt://\(safeIp.isEmpty ? "127.0.0.1" : safeIp):\(safePort)"
     }
+
+    static func relayPort(forSrtPort port: Int) -> Int {
+        let safePort = isValidPort(port) ? port : 9000
+        return safePort <= 64535 ? (safePort + 1000) : (safePort - 1000)
+    }
+
+    static func udpRelayObsUrl(relayPort: Int) -> String {
+        let safe = isValidPort(relayPort) ? relayPort : 10000
+        return "udp://127.0.0.1:\(safe)?fifo_size=65536&overrun_nonfatal=1"
+    }
+
+    static func udpRelayFfmpegTargetUrl(relayPort: Int) -> String {
+        let safe = isValidPort(relayPort) ? relayPort : 10000
+        return "udp://127.0.0.1:\(safe)?pkt_size=1316"
+    }
+}
+
+enum CameraLifecycleEngine {
+    /// Strict truthfulness evaluation: NEVER reports `.live` without recent decoded video frames
+    /// or verified playing OBS media output.
+    static func evaluateState(
+        hasRecentHeartbeat: Bool,
+        isReceiverRunning: Bool,
+        lastBytesAt: Date?,
+        lastFrameAt: Date?,
+        hasError: Bool,
+        routingMode: ObsRoutingMode,
+        obsVerification: ObsMediaVerification?,
+        previouslyConnected: Bool = false,
+        now: Date = Date()
+    ) -> CameraConnectionState {
+        if hasError {
+            return .error
+        }
+        if routingMode == .directObs, let v = obsVerification, v.isHealthyPlaying {
+            return .live
+        }
+        if let lastFrameAt, now.timeIntervalSince(lastFrameAt) < 3.0 {
+            return .live
+        }
+        if let lastBytesAt, now.timeIntervalSince(lastBytesAt) < 3.0 {
+            return isReceiverRunning ? .decoding : .receiving
+        }
+        if isReceiverRunning {
+            if let lastFrameAt, now.timeIntervalSince(lastFrameAt) >= 3.0 {
+                return .reconnecting
+            }
+            return hasRecentHeartbeat ? .connected : .connecting
+        }
+        if hasRecentHeartbeat {
+            return .discovered
+        }
+        return previouslyConnected ? .disconnected : .disconnected
+    }
+}
+
+struct SystemPerformanceSnapshot: Sendable {
+    let appMemoryMb: Int
+    let totalRamGb: Int
+    let cpuLoadOneMin: Double
+}
+
+enum SystemPerformanceMonitor {
+    static func capture() -> SystemPerformanceSnapshot {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), intPtr, &count)
+            }
+        }
+        let memMb = (kr == KERN_SUCCESS) ? Int(info.resident_size / (1024 * 1024)) : 0
+        let totalGb = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
+        var loads = [Double](repeating: 0, count: 3)
+        _ = getloadavg(&loads, 3)
+        return SystemPerformanceSnapshot(appMemoryMb: memMb, totalRamGb: totalGb, cpuLoadOneMin: loads[0])
+    }
+}
+
+enum DiagnosticsExporter {
+    static func formatReport(
+        slots: [CameraSlot],
+        conflicts: [SlotConflict],
+        obsConnected: Bool,
+        obsVersion: String,
+        virtualCamStatus: String,
+        udpActive: Bool,
+        firewallSummary: String,
+        perf: SystemPerformanceSnapshot,
+        events: [StudioEvent]
+    ) -> String {
+        var lines: [String] = []
+        lines.append("# OBS 4K Cam v3.1.0 — Diagnostic Report")
+        lines.append("Generated: \(ISO8601DateFormatter().string(from: Date()))")
+        lines.append("Host Memory: App \(perf.appMemoryMb) MB / \(perf.totalRamGb) GB RAM | LoadAvg(1m): \(String(format: "%.2f", perf.cpuLoadOneMin))")
+        lines.append("Discovery UDP 9001: \(udpActive ? "Active" : "Blocked")")
+        lines.append("OBS Studio: \(obsConnected ? "Connected (v\(obsVersion))" : "Disconnected")")
+        lines.append("Virtual Camera Extension: \(virtualCamStatus)")
+        lines.append("macOS Firewall: \(firewallSummary)")
+        lines.append("")
+        lines.append("## Camera Slots (\(slots.count))")
+        for s in slots {
+            lines.append("- CAM \(s.slotNumber) [\(s.customName)] | State=\(s.connectionState.rawValue) | Mode=\(s.routingMode.rawValue) | SRT=:\(s.srtPort) | Relay=:\(s.relayPort) | OBS_URL=\(s.effectiveObsInputUrl)")
+            lines.append("  Decoder=\(s.diagnostics.decoderStatus) | OBS=\(s.diagnostics.obsSourceStatus) | DecFPS=\(String(format: "%.1f", s.diagnostics.decodedFps)) | Error=\(s.diagnostics.lastError ?? "none")")
+        }
+        if !conflicts.isEmpty {
+            lines.append("")
+            lines.append("## Conflicts")
+            for c in conflicts { lines.append("- \(c.message)") }
+        }
+        lines.append("")
+        lines.append("## Recent Events (\(min(30, events.count)))")
+        for ev in events.prefix(30) {
+            lines.append("- [\(ev.category)] \(ev.message)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+enum CameraConnectionState: String, Codable, CaseIterable, Hashable, Sendable {
+    case discovered = "DISCOVERED"
+    case connecting = "CONNECTING"
+    case connected = "CONNECTED"
+    case receiving = "RECEIVING"
+    case decoding = "DECODING"
+    case live = "LIVE"
+    case reconnecting = "RECONNECTING"
+    case disconnected = "DISCONNECTED"
+    case error = "ERROR"
+
+    func label(arabic: Bool) -> String {
+        switch self {
+        case .discovered: return arabic ? "تم الاكتشاف" : "Discovered"
+        case .connecting: return arabic ? "جاري الاتصال" : "Connecting"
+        case .connected: return arabic ? "متصل شبكياً" : "Connected"
+        case .receiving: return arabic ? "يستقبل SRT" : "Receiving"
+        case .decoding: return arabic ? "يفك التشفير" : "Decoding"
+        case .live: return arabic ? "بث فعلي LIVE" : "LIVE"
+        case .reconnecting: return arabic ? "إعادة اتصال" : "Reconnecting"
+        case .disconnected: return arabic ? "غير متصل" : "Disconnected"
+        case .error: return arabic ? "خطأ" : "Error"
+        }
+    }
+}
+
+enum ObsRoutingMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case studioRelay = "studio_relay"
+    case directObs = "direct_obs"
+    var id: String { rawValue }
+}
+
+struct ObsMediaVerification: Hashable, Sendable {
+    let inputExists: Bool
+    let attachedToScene: Bool
+    let sceneItemEnabled: Bool
+    let mediaState: String
+    let hasNonBlankFrame: Bool
+    let configuredInputUrl: String
+
+    var isHealthyPlaying: Bool {
+        inputExists && attachedToScene && sceneItemEnabled &&
+            (mediaState == "OBS_MEDIA_STATE_PLAYING" || hasNonBlankFrame)
+    }
+}
+
+struct CameraDiagnostics: Hashable, Sendable {
+    var networkStatus: String = "Idle"
+    var srtStatus: String = "Stopped"
+    var decoderStatus: String = "Idle"
+    var obsSourceStatus: String = "Not Synced"
+    var lastError: String? = nil
+    var lastFrameAt: Date? = nil
+    var lastBytesAt: Date? = nil
+    var decodedFps: Double = 0.0
+    var packetLoss: Int = 0
+    var rttMs: Int = 0
+    var relayPort: Int = 10000
+    var effectiveObsInputUrl: String = ""
 }
 
 enum TallyState: String, Codable, Hashable, Sendable {
@@ -202,6 +380,14 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
     var telemetryHistory: [TelemetryPoint]
     var previewMode: PreviewPipelineMode
     var streamUrlOverride: String?
+    var routingMode: ObsRoutingMode = .studioRelay
+    var connectionState: CameraConnectionState = .disconnected
+    var diagnostics: CameraDiagnostics = CameraDiagnostics()
+    var obsVerification: ObsMediaVerification? = nil
+
+    var relayPort: Int {
+        SrtUrlBuilder.relayPort(forSrtPort: srtPort)
+    }
 
     var obsSceneName: String {
         "CAM \(slotNumber) — \(customName)"
@@ -214,8 +400,18 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
         return "OBS 4K Cam \(slotNumber) - \(customName) (SRT)"
     }
 
+    var effectiveObsInputUrl: String {
+        switch routingMode {
+        case .studioRelay:
+            return SrtUrlBuilder.udpRelayObsUrl(relayPort: relayPort)
+        case .directObs:
+            return SrtUrlBuilder.listenerUrl(port: srtPort, latencyMs: latencyMs)
+        }
+    }
+
     var isConnected: Bool {
-        device != nil
+        connectionState == .connected || connectionState == .receiving ||
+            connectionState == .decoding || connectionState == .live
     }
 }
 

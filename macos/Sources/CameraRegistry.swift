@@ -123,12 +123,19 @@ enum CameraRegistryEngine {
 
     private static func applyDeviceUpdate(_ device: ConnectedDevice, to slot: inout CameraSlot, now: Date) {
         slot.device = device
+        slot.diagnostics.networkStatus = "Wi-Fi / LAN (\(device.ip))"
+        slot.diagnostics.rttMs = device.rttMs
+        slot.diagnostics.relayPort = slot.relayPort
+        slot.diagnostics.effectiveObsInputUrl = slot.effectiveObsInputUrl
+        if slot.connectionState == .disconnected {
+            slot.connectionState = .discovered
+        }
         slot.audio.liveLevelDb = device.audioDb
         if device.audioDb > -55 {
             slot.audio.lastAudibleAt = now
         }
         slot.audio.dropoutDetected = slot.audio.computeDropout(
-            isLive: device.state == "LIVE",
+            isLive: slot.connectionState == .live,
             remoteMuted: device.audioMuted,
             now: now
         )
@@ -156,6 +163,7 @@ enum CameraRegistryEngine {
                 expired.append(dev)
                 slots[idx].device = nil
                 slots[idx].audio.dropoutDetected = false
+                slots[idx].diagnostics.networkStatus = "Heartbeat Timeout (>10s)"
             }
         }
         return expired

@@ -120,8 +120,8 @@ jobs:
           chmod +x macos/build_mac.sh
           ./macos/build_mac.sh
           mkdir -p dist-macos
-          cp macos/build/OBS-4K-Cam-v2.0.0-macOS.dmg dist-macos/
-          (cd macos/build && zip -r ../../dist-macos/OBS-4K-Cam-v2.0.0-macOS.app.zip "OBS 4K Cam.app")
+          cp macos/build/*.dmg dist-macos/
+          (cd macos/build && zip -r ../../dist-macos/OBS-4K-Cam-macOS.app.zip "OBS 4K Cam.app")
           (cd dist-macos && shasum -a 256 * > SHA256SUMS-macos.txt)
 
       - name: Upload macOS Artifacts

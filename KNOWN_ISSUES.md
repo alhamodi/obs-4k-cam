@@ -1,0 +1,10 @@
+# المشكلات والقيود المعروفة — OBS 4K Cam v3.1.0 (`KNOWN_ISSUES.md`)
+
+**آخر تحديث:** 2026-12-14
+
+| المعرّف | الوصف والسبب الجذري | الأثر | الحالة | مسار المعالجة المخطط |
+|---|---|---|---|---|
+| **KI-01** | **تفعيل الكاميرا الافتراضية (`DirectSRT Camera 1..4`) داخل `Video Capture Device`:** التوقيع المحلي الموضعي (`Ad-hoc`) لا يفي بمتطلب macOS لتحميل `SystemExtension` (`CMIOExtension`)، كما لم يُبنَ مشروع Xcode الكامل لتضمين `.systemextension` داخل `.app` بعد. | الكاميرات لا تظهر تحت `Video Capture Device` على هذا الجهاز حتى يُوقَّع التطبيق بشهادة مطوّر Apple؛ الحل البديل الفوري المتاح هو مسار `Studio Relay` أو `Direct OBS` (`Media Source`) داخل OBS. | **BLOCKED (Developer Cert Required)** | فتح/تضمين هدف `CameraExtension` في مشروع Xcode وتوقيعه بـ Team ID والموافقة عليه في System Settings. |
+| **KI-02** | **التحقق الميداني على هواتف iPhone وAndroid فعلية مع OBS GUI:** لم يتوفر هاتفان موصولان أثناء جلسة التطوير الحالية، ولم تُشغَّل واجهة `OBS Studio 32.2.2` أمام البث الحي بعد. | ثبات شبكة `Wi-Fi 5 GHz` ومزامنة صوت/صورة الهاتفين الحقيقية داخل OBS لا يزالان بحاجة لتجربة ميدانية. | **NOT TESTED** | دفع الفرع إلى GitHub Actions، تثبيت APK/IPA، وتشغيل التجربة الـ 13 خطوة في `REAL_DEVICE_TEST_REPORT.md`. |
+| **KI-03** | **إدراج Passphrase التشفير في رابط Listener على الماك:** إذا ضبط المستخدم Passphrase على الجوال، فإن `ObsWebSocketClient` / الماك لا يرفق `&passphrase=` تلقائياً بعد في رابط الاستقبال. | يجب ترك حقل Passphrase فارغاً في البث المحلي الافتراضي أو إضافته يدوياً في OBS إذا رغب المستخدم بتشفير AES-128. | **OPEN** | إضافة حقل اختياري `SRT Passphrase (per slot)` في `CameraDetailEditor` وربطه بـ `SrtUrlBuilder`. |
+| **KI-04** | **حدود فك تشفير 8 كاميرات `4K` في آنٍ واحد على `Apple M1 8GB`:** اختبارات `multicam_benchmark.sh` رصدت هبوط معدل التحويل إلى `19–20 fps` عند معالجة 8 تدفقات `4K` متزامنة بالذاكرة الموحدة. | على أجهزة `8 GB RAM` يُنصح عند تجاوز 4 كاميرات بتفعيل `Direct OBS Listener` أو استخدام `1080p` للزوايا الثانوية. | **MEASURED LIMIT** | موثق في `MULTICAMERA_TEST_REPORT.md`. |
