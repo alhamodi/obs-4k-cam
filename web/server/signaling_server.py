@@ -258,12 +258,15 @@ def make_handler(hub: SignalingHubState):
             if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
                 self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
-        def send_json(self, code: int, obj: dict):
+        def send_json(self, code: int, obj: dict, close_conn: bool = False):
             raw = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.send_security_headers()
             self.send_cors_headers()
             self.end_headers()
@@ -304,6 +307,12 @@ def make_handler(hub: SignalingHubState):
 
         def do_POST(self):
             ip = resolve_client_ip(self.headers, self.client_address[0])
+            length = max(0, int(self.headers.get("Content-Length", "0") or 0))
+            if length > 65536:
+                self.send_json(413, {"error": "Payload too large"}, close_conn=True)
+                return
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+
             if hub.check_rate_limit(hub.rate_buckets, ip, hub.max_reqs_per_min):
                 self.send_json(429, {"error": "Rate limit exceeded"})
                 return
@@ -316,8 +325,6 @@ def make_handler(hub: SignalingHubState):
 
             if parsed.path == "/api/sessions":
                 hub.prune_stale()
-                length = min(65536, int(self.headers.get("Content-Length", "0") or 0))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
                 try:
                     body = json.loads(raw.decode("utf-8") or "{}")
                     if not isinstance(body, dict):
