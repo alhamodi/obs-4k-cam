@@ -264,13 +264,38 @@ def make_handler(hub: SignalingHubState):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
-            if close_conn:
+            if close_conn or code >= 400:
                 self.send_header("Connection", "close")
                 self.close_connection = True
             self.send_security_headers()
             self.send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+
+        def read_request_body(self, max_bytes: int = 65536) -> bytes:
+            te = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in te:
+                out = bytearray()
+                while True:
+                    size_line = self.rfile.readline(128)
+                    if not size_line:
+                        break
+                    chunk_size = int(size_line.strip().split(b";", 1)[0], 16)
+                    if chunk_size == 0:
+                        while True:
+                            trailer = self.rfile.readline(128)
+                            if not trailer or trailer in (b"\r\n", b"\n"):
+                                break
+                        break
+                    if len(out) + chunk_size > max_bytes:
+                        raise ValueError("Payload too large")
+                    out.extend(self.rfile.read(chunk_size))
+                    self.rfile.read(2)  # trailing CRLF
+                return bytes(out)
+            length = max(0, int(self.headers.get("Content-Length", "0") or 0))
+            if length > max_bytes:
+                raise ValueError("Payload too large")
+            return self.rfile.read(length) if length > 0 else b"{}"
 
         def do_OPTIONS(self):
             self.send_response(204)
@@ -307,11 +332,11 @@ def make_handler(hub: SignalingHubState):
 
         def do_POST(self):
             ip = resolve_client_ip(self.headers, self.client_address[0])
-            length = max(0, int(self.headers.get("Content-Length", "0") or 0))
-            if length > 65536:
-                self.send_json(413, {"error": "Payload too large"}, close_conn=True)
+            try:
+                raw = self.read_request_body(65536)
+            except ValueError as exc:
+                self.send_json(413, {"error": str(exc)}, close_conn=True)
                 return
-            raw = self.rfile.read(length) if length > 0 else b"{}"
 
             if hub.check_rate_limit(hub.rate_buckets, ip, hub.max_reqs_per_min):
                 self.send_json(429, {"error": "Rate limit exceeded"})

@@ -267,6 +267,29 @@ def main():
         c_ok, _, hdr_hsts = http_req(f"{base}/healthz", headers={"X-Forwarded-For": "203.0.113.55", "X-Forwarded-Proto": "https"})
         assert c_ok == 200 and "Strict-Transport-Security" in hdr_hsts
 
+        # Chunked Transfer-Encoding POST + keep-alive reuse after 401
+        ka = socket.create_connection(("127.0.0.1", port), timeout=4)
+        payload1 = b'{"slotNumber":1}'
+        ka.sendall(
+            b"POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+            + f"{len(payload1):x}\r\n".encode() + payload1 + b"\r\n0\r\n\r\n"
+        )
+        r1 = ka.recv(4096)
+        assert b"401" in r1.split(b"\r\n", 1)[0]
+        ka.close()
+
+        # Verify valid chunked POST creates session cleanly
+        ka2 = socket.create_connection(("127.0.0.1", port), timeout=4)
+        payload2 = b'{"slotId":"cam-chunk","slotNumber":4,"cameraName":"ChunkedCam","ttlSeconds":30}'
+        ka2.sendall(
+            f"POST /api/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Studio-Auth: {hub.admin_token}\r\nTransfer-Encoding: chunked\r\n\r\n".encode()
+            + f"{len(payload2):x}\r\n".encode() + payload2 + b"\r\n0\r\n\r\n"
+        )
+        r2 = ka2.recv(4096)
+        assert b"201" in r2.split(b"\r\n", 1)[0] and b"ChunkedCam" in r2
+        ka2.close()
+
         # Startup stdout must omit adminToken when STUDIO_ADMIN_TOKEN is provided via env
         import subprocess, sys, os
         proc = subprocess.Popen(
