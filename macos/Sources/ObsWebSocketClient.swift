@@ -1,15 +1,62 @@
 import Foundation
 
+enum ObsConnectionState: String, Sendable {
+    case connected
+    case connecting
+    case authError
+    case disconnected
+}
+
+struct ObsInputSummary: Sendable, Hashable, Identifiable {
+    var id: String { "\(inputKind)::\(inputName)" }
+    let inputName: String
+    let inputKind: String
+}
+
+struct ObsConnectionDiagnostics: Sendable {
+    let obsVersion: String
+    let obsWebSocketVersion: String
+    let rpcVersion: Int
+    let sceneCount: Int
+    let inputCount: Int
+    let activeFps: Double
+    let cpuUsage: Double
+    let memoryUsageMb: Double
+    let scenes: [String]
+    let inputs: [ObsInputSummary]
+}
+
 enum ObsWebSocketError: LocalizedError {
-    case connectionFailed(String)
+    case portClosed(Int)
+    case passwordRequired
     case authFailed
+    case timeout(Int)
+    case connectionFailed(String)
     case requestFailed(String)
+
+    var isAuthIssue: Bool {
+        switch self {
+        case .passwordRequired, .authFailed:
+            return true
+        default:
+            return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
-        case .connectionFailed(let msg): return "تعذر الاتصال بـ OBS WebSocket: \(msg)"
-        case .authFailed: return "كلمة مرور OBS WebSocket مطلوبة أو غير صحيحة"
-        case .requestFailed(let msg): return "خطأ من OBS: \(msg)"
+        case .portClosed(let port):
+            return "تعذر الوصول إلى خادم OBS WebSocket على المنفذ \(port). تأكد من فتح OBS وتفعيل WebSocket Server من Tools → WebSocket Server Settings."
+        case .passwordRequired:
+            return "OBS WebSocket يتطلب كلمة مرور. أدخل كلمة المرور ثم اضغط «اختبار وحفظ في Keychain»."
+        case .authFailed:
+            return "كلمة مرور OBS WebSocket غير صحيحة (رفضها OBS برمز 4009). انسخ كلمة المرور الصحيحة من OBS Show Connect Info وأعد المحاولة."
+        case .timeout(let port):
+            return "انتهت مهلة الاتصال بخادم OBS WebSocket على المنفذ \(port)."
+        case .connectionFailed(let msg):
+            return "تعذر الاتصال بـ OBS WebSocket: \(msg)"
+        case .requestFailed(let msg):
+            return "خطأ من OBS: \(msg)"
         }
     }
 }
@@ -52,10 +99,78 @@ struct ObsStudioState: Sendable {
     let streamTimecode: String
     let recordTimecode: String
     let audioInputs: [String: ObsAudioInputStatus]
+    let obsWebSocketVersion: String
+    let activeFps: Double
+    let cpuUsage: Double
+    let memoryUsageMb: Double
+    let allInputs: [ObsInputSummary]
 }
 
 enum ObsWebSocketClient {
     static let defaultInputName = "OBS 4K Cam (SRT)"
+
+    static func testConnection(wsPort: Int = 4455, password: String = "") async throws -> ObsConnectionDiagnostics {
+        let ((task, session), helloInfo) = try await connectAndIdentifyDetailed(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+
+        let verResp = try await sendRequest(task: task, type: "GetVersion", data: [:], id: "diag-ver")
+        let verData = verResp["responseData"] as? [String: Any]
+        let obsVer = verData?["obsVersion"] as? String ?? "-"
+        let wsVer = verData?["obsWebSocketVersion"] as? String ?? helloInfo.obsWebSocketVersion
+
+        let statsResp = try await sendRequest(task: task, type: "GetStats", data: [:], id: "diag-stats")
+        let statsData = statsResp["responseData"] as? [String: Any]
+        let fps = statsData?["activeFps"] as? Double ?? 0
+        let cpu = statsData?["cpuUsage"] as? Double ?? 0
+        let mem = statsData?["memoryUsage"] as? Double ?? 0
+
+        let scenesResp = try await sendRequest(task: task, type: "GetSceneList", data: [:], id: "diag-scenes")
+        let rawScenes = ((scenesResp["responseData"] as? [String: Any])?["scenes"] as? [[String: Any]]) ?? []
+        let sceneNames = rawScenes.compactMap { $0["sceneName"] as? String }.reversed().map { $0 }
+
+        let inputsResp = try await sendRequest(task: task, type: "GetInputList", data: [:], id: "diag-inputs")
+        let rawInputs = ((inputsResp["responseData"] as? [String: Any])?["inputs"] as? [[String: Any]]) ?? []
+        let inputs: [ObsInputSummary] = rawInputs.compactMap { item in
+            guard let name = item["inputName"] as? String,
+                  let kind = item["inputKind"] as? String else { return nil }
+            return ObsInputSummary(inputName: name, inputKind: kind)
+        }
+
+        return ObsConnectionDiagnostics(
+            obsVersion: obsVer,
+            obsWebSocketVersion: wsVer,
+            rpcVersion: helloInfo.rpcVersion,
+            sceneCount: sceneNames.count,
+            inputCount: inputs.count,
+            activeFps: fps,
+            cpuUsage: cpu,
+            memoryUsageMb: mem,
+            scenes: sceneNames,
+            inputs: inputs
+        )
+    }
+
+    static func getSourceActive(
+        sourceName: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws -> (videoActive: Bool, videoShowing: Bool) {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+        let resp = try await sendRequest(task: task, type: "GetSourceActive", data: ["sourceName": sourceName], id: "src-act")
+        try assertSuccess(resp)
+        let data = resp["responseData"] as? [String: Any]
+        return (
+            videoActive: (data?["videoActive"] as? Bool) ?? false,
+            videoShowing: (data?["videoShowing"] as? Bool) ?? false
+        )
+    }
 
     static func fetchStatus(wsPort: Int = 4455, password: String = "") async throws -> ObsStatusSnapshot {
         let state = try await fetchStudioState(trackedInputs: [defaultInputName], wsPort: wsPort, password: password)
@@ -67,7 +182,7 @@ enum ObsWebSocketClient {
         wsPort: Int = 4455,
         password: String = ""
     ) async throws -> ObsStudioState {
-        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        let ((task, session), helloInfo) = try await connectAndIdentifyDetailed(wsPort: wsPort, password: password)
         defer {
             task.cancel(with: .goingAway, reason: nil)
             session.finishTasksAndInvalidate()
@@ -76,6 +191,21 @@ enum ObsWebSocketClient {
         let versionResp = try await sendRequest(task: task, type: "GetVersion", data: [:], id: "ver-1")
         let versionData = versionResp["responseData"] as? [String: Any]
         let obsVersion = versionData?["obsVersion"] as? String ?? "-"
+        let obsWsVersion = versionData?["obsWebSocketVersion"] as? String ?? helloInfo.obsWebSocketVersion
+
+        let statsResp = try await sendRequest(task: task, type: "GetStats", data: [:], id: "stats-1")
+        let statsData = statsResp["responseData"] as? [String: Any]
+        let activeFps = statsData?["activeFps"] as? Double ?? 0
+        let cpuUsage = statsData?["cpuUsage"] as? Double ?? 0
+        let memoryUsageMb = statsData?["memoryUsage"] as? Double ?? 0
+
+        let inputsResp = try await sendRequest(task: task, type: "GetInputList", data: [:], id: "ilist-1")
+        let rawInputs = ((inputsResp["responseData"] as? [String: Any])?["inputs"] as? [[String: Any]]) ?? []
+        let allInputs: [ObsInputSummary] = rawInputs.compactMap { item in
+            guard let name = item["inputName"] as? String,
+                  let kind = item["inputKind"] as? String else { return nil }
+            return ObsInputSummary(inputName: name, inputKind: kind)
+        }
 
         let studioResp = try await sendRequest(task: task, type: "GetStudioModeEnabled", data: [:], id: "studio-1")
         let studioModeEnabled = ((studioResp["responseData"] as? [String: Any])?["studioModeEnabled"] as? Bool) ?? false
@@ -167,7 +297,12 @@ enum ObsWebSocketClient {
             transitionDurationMs: transitionDurationMs,
             streamTimecode: streamTimecode,
             recordTimecode: recordTimecode,
-            audioInputs: audioInputs
+            audioInputs: audioInputs,
+            obsWebSocketVersion: obsWsVersion,
+            activeFps: activeFps,
+            cpuUsage: cpuUsage,
+            memoryUsageMb: memoryUsageMb,
+            allInputs: allInputs
         )
     }
 
@@ -765,23 +900,57 @@ enum ObsWebSocketClient {
         return enabled
     }
 
+    private struct ObsHelloMetadata {
+        let obsWebSocketVersion: String
+        let rpcVersion: Int
+    }
+
     private static func connectAndIdentify(
         wsPort: Int,
         password: String
     ) async throws -> (URLSessionWebSocketTask, URLSession) {
-        guard let url = URL(string: "ws://127.0.0.1:\(wsPort)") else {
-            throw ObsWebSocketError.connectionFailed("رابط غير صالح")
+        let (pair, _) = try await connectAndIdentifyDetailed(wsPort: wsPort, password: password)
+        return pair
+    }
+
+    private static func connectAndIdentifyDetailed(
+        wsPort: Int,
+        password: String
+    ) async throws -> ((URLSessionWebSocketTask, URLSession), ObsHelloMetadata) {
+        guard (1...65535).contains(wsPort),
+              let url = URL(string: "ws://127.0.0.1:\(wsPort)") else {
+            throw ObsWebSocketError.connectionFailed("منفذ OBS WebSocket غير صالح: \(wsPort)")
         }
-        let session = URLSession(configuration: .ephemeral)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: cfg)
         let task = session.webSocketTask(with: url)
         task.resume()
 
-        let hello = try await receiveJson(task: task)
+        let hello: [String: Any]
+        do {
+            hello = try await receiveJsonWithTimeout(task: task, seconds: 5.0, port: wsPort)
+        } catch let err as ObsWebSocketError {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+            throw err
+        } catch {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+            throw classifyConnectError(error, port: wsPort)
+        }
+
         guard (hello["op"] as? Int) == 0,
               let d = hello["d"] as? [String: Any] else {
             task.cancel(with: .goingAway, reason: nil)
-            throw ObsWebSocketError.connectionFailed("رد غير متوقع من OBS")
+            session.finishTasksAndInvalidate()
+            throw ObsWebSocketError.connectionFailed("رد غير متوقع من OBS عند انتظار Hello")
         }
+
+        let wsVer = d["obsWebSocketVersion"] as? String ?? "5.x"
+        let rpcVer = d["rpcVersion"] as? Int ?? 1
 
         var identifyData: [String: Any] = ["rpcVersion": 1]
         if let auth = d["authentication"] as? [String: Any],
@@ -789,7 +958,8 @@ enum ObsWebSocketClient {
            let salt = auth["salt"] as? String {
             guard !password.isEmpty else {
                 task.cancel(with: .goingAway, reason: nil)
-                throw ObsWebSocketError.authFailed
+                session.finishTasksAndInvalidate()
+                throw ObsWebSocketError.passwordRequired
             }
             identifyData["authentication"] = ObsAuthHelper.computeAuthResponse(
                 password: password,
@@ -797,14 +967,62 @@ enum ObsWebSocketClient {
                 challenge: challenge
             )
         }
-        try await sendJson(task: task, payload: ["op": 1, "d": identifyData])
 
-        let identified = try await receiveJson(task: task)
-        guard (identified["op"] as? Int) == 2 else {
+        do {
+            try await sendJson(task: task, payload: ["op": 1, "d": identifyData])
+            let identified = try await receiveJsonWithTimeout(task: task, seconds: 5.0, port: wsPort)
+            guard (identified["op"] as? Int) == 2 else {
+                task.cancel(with: .goingAway, reason: nil)
+                session.finishTasksAndInvalidate()
+                throw ObsWebSocketError.authFailed
+            }
+        } catch let err as ObsWebSocketError {
             task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+            throw err
+        } catch {
+            let code = task.closeCode.rawValue
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+            if code == 4009 {
+                throw ObsWebSocketError.authFailed
+            }
             throw ObsWebSocketError.authFailed
         }
-        return (task, session)
+
+        return ((task, session), ObsHelloMetadata(obsWebSocketVersion: wsVer, rpcVersion: rpcVer))
+    }
+
+    private static func classifyConnectError(_ error: Error, port: Int) -> ObsWebSocketError {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && (ns.code == NSURLErrorCannotConnectToHost || ns.code == NSURLErrorNetworkConnectionLost) {
+            return .portClosed(port)
+        }
+        if ns.domain == NSPOSIXErrorDomain && (ns.code == Int(ECONNREFUSED) || ns.code == Int(ECONNRESET)) {
+            return .portClosed(port)
+        }
+        return .portClosed(port)
+    }
+
+    private static func receiveJsonWithTimeout(
+        task: URLSessionWebSocketTask,
+        seconds: Double,
+        port: Int
+    ) async throws -> [String: Any] {
+        try await withThrowingTaskGroup(of: [String: Any].self) { group in
+            group.addTask {
+                try await receiveJson(task: task)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw ObsWebSocketError.timeout(port)
+            }
+            guard let first = try await group.next() else {
+                throw ObsWebSocketError.timeout(port)
+            }
+            group.cancelAll()
+            return first
+        }
     }
 
     private static func sendRequest(

@@ -45,6 +45,7 @@ final class StudioViewModel: ObservableObject {
     @AppStorage("mac_latency_ms") var latencyMs: Int = 50
     @AppStorage("mac_theme_mode") var themeModeRaw: String = MacThemeMode.dark.rawValue
     @AppStorage("mac_lang_ar") var isArabic: Bool = true
+    @AppStorage("mac_obs_ws_port") var obsWsPort: Int = 4455
 
     @Published var selectedSection: StudioSection = .studio
     @Published var wallMode: StudioWallMode = .four
@@ -61,6 +62,10 @@ final class StudioViewModel: ObservableObject {
     @Published var obsStatusMessage: String = ""
     @Published var obsLastError: String? = nil
     @Published var obsConnectionBusy: Bool = false
+    @Published var obsTestInProgress: Bool = false
+    @Published var obsConnectionState: ObsConnectionState = .disconnected
+    @Published var obsLastConnectedAt: Date? = nil
+    @Published var obsDiagnosticDetail: String = ""
     @Published var obsStudioState: ObsStudioState? = nil
     @Published var selectedTransitionName: String = "Cut"
     @Published var transitionDurationMs: Int = 300
@@ -272,7 +277,8 @@ final class StudioViewModel: ObservableObject {
             slots[idx].obsBoundInputName = nil
             if obsStudioState != nil {
                 let pass = obsWsPassword
-                Task { try? await ObsWebSocketClient.removeCamera(inputName: inputToRemove, password: pass) }
+                let port = obsWsPort
+                Task { try? await ObsWebSocketClient.removeCamera(inputName: inputToRemove, wsPort: port, password: pass) }
             }
         }
         activeQrSession = nil
@@ -471,21 +477,25 @@ final class StudioViewModel: ObservableObject {
 
     func provisionAllObsScenes() {
         let pass = obsWsPassword
+        let port = obsWsPort
         let currentSlots = slots
         obsConnectionBusy = true
         Task {
             do {
-                try await ObsWebSocketClient.setStudioModeEnabled(true, password: pass)
+                try await ObsWebSocketClient.setStudioModeEnabled(true, wsPort: port, password: pass)
                 for slot in currentSlots {
                     let v = try await ObsWebSocketClient.addOrUpdateCamera(
                         sceneName: slot.obsSceneName,
                         inputName: slot.obsInputName,
                         srtUrl: slot.effectiveObsInputUrl,
+                        wsPort: port,
                         password: pass
                     )
                     applyVerification(v, forSlotId: slot.id)
                 }
                 obsLastError = nil
+                obsConnectionState = .connected
+                obsLastConnectedAt = Date()
                 obsStatusMessage = isArabic ? "تم ربط والتحقق من جميع الكاميرات في OBS" : "Provisioned and verified all cameras in OBS"
                 logEvent(category: "OBS", message: "Provisioned \(currentSlots.count) OBS camera scenes without duplicates")
                 await pollObsSilently()
@@ -498,6 +508,7 @@ final class StudioViewModel: ObservableObject {
 
     func addOrUpdateCameraInObs(slot: CameraSlot) {
         let pass = obsWsPassword
+        let port = obsWsPort
         obsConnectionBusy = true
         Task {
             do {
@@ -508,6 +519,7 @@ final class StudioViewModel: ObservableObject {
                         inputName: slot.obsInputName,
                         previousInputName: slot.obsBoundInputName,
                         receiverUrl: rxUrl,
+                        wsPort: port,
                         password: pass
                     )
                 } else {
@@ -515,6 +527,7 @@ final class StudioViewModel: ObservableObject {
                         sceneName: slot.obsSceneName,
                         inputName: slot.obsInputName,
                         srtUrl: slot.effectiveObsInputUrl,
+                        wsPort: port,
                         password: pass
                     )
                 }
@@ -523,6 +536,8 @@ final class StudioViewModel: ObservableObject {
                 }
                 applyVerification(v, forSlotId: slot.id)
                 obsLastError = nil
+                obsConnectionState = .connected
+                obsLastConnectedAt = Date()
                 obsStatusMessage = "OBS synced: \(slot.obsInputName) (\(v.mediaState))"
                 logEvent(category: "OBS", message: "Verified \"\(slot.obsInputName)\" in \"\(slot.obsSceneName)\" state=\(v.mediaState)")
                 await pollObsSilently()
@@ -535,11 +550,12 @@ final class StudioViewModel: ObservableObject {
 
     func restartCameraInObs(slot: CameraSlot) {
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.restartCameraSource(inputName: slot.obsInputName, password: pass)
+                try await ObsWebSocketClient.restartCameraSource(inputName: slot.obsInputName, wsPort: port, password: pass)
                 logEvent(category: "OBS", message: "Restarted OBS source \(slot.obsInputName)")
-                let v = try await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, password: pass)
+                let v = try await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, wsPort: port, password: pass)
                 applyVerification(v, forSlotId: slot.id)
             } catch {
                 recordObsError(error)
@@ -549,9 +565,10 @@ final class StudioViewModel: ObservableObject {
 
     func removeCameraFromObs(slot: CameraSlot) {
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.removeCamera(inputName: slot.obsInputName, password: pass)
+                try await ObsWebSocketClient.removeCamera(inputName: slot.obsInputName, wsPort: port, password: pass)
                 if let idx = slots.firstIndex(where: { $0.id == slot.id }) {
                     slots[idx].obsVerification = nil
                     slots[idx].diagnostics.obsSourceStatus = "Removed"
@@ -569,7 +586,7 @@ final class StudioViewModel: ObservableObject {
         let portOk = PortChecker.isUdpPortBindable(slot.srtPort)
         logEvent(category: "DIAG", message: "Test CAM \(slot.slotNumber) :\(slot.srtPort) bindable=\(portOk)")
         if obsStudioState != nil {
-            if let v = try? await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, password: obsWsPassword) {
+            if let v = try? await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, wsPort: obsWsPort, password: obsWsPassword) {
                 applyVerification(v, forSlotId: slot.id)
             }
         }
@@ -596,12 +613,13 @@ final class StudioViewModel: ObservableObject {
             return
         }
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
                 if state.studioModeEnabled {
-                    try await ObsWebSocketClient.setPreviewScene(target, password: pass)
+                    try await ObsWebSocketClient.setPreviewScene(target, wsPort: port, password: pass)
                 } else {
-                    try await ObsWebSocketClient.setProgramScene(target, password: pass)
+                    try await ObsWebSocketClient.setProgramScene(target, wsPort: port, password: pass)
                 }
                 logEvent(category: "SWITCHER", message: "Preview → \(target)")
                 await pollObsSilently()
@@ -618,9 +636,10 @@ final class StudioViewModel: ObservableObject {
             return
         }
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setProgramScene(slot.obsSceneName, password: pass)
+                try await ObsWebSocketClient.setProgramScene(slot.obsSceneName, wsPort: port, password: pass)
                 logEvent(category: "SWITCHER", message: "CUT → \(slot.obsSceneName)")
                 await pollObsSilently()
             } catch {
@@ -631,9 +650,10 @@ final class StudioViewModel: ObservableObject {
 
     func selectProgramScene(_ scene: String) {
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setProgramScene(scene, password: pass)
+                try await ObsWebSocketClient.setProgramScene(scene, wsPort: port, password: pass)
                 await pollObsSilently()
             } catch {
                 recordObsError(error)
@@ -644,9 +664,10 @@ final class StudioViewModel: ObservableObject {
     func performCut() {
         guard let target = obsStudioState?.snapshot.previewScene ?? selectedSlot?.obsSceneName else { return }
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.triggerCut(toScene: target, password: pass)
+                try await ObsWebSocketClient.triggerCut(toScene: target, wsPort: port, password: pass)
                 logEvent(category: "SWITCHER", message: "CUT → \(target)")
                 await pollObsSilently()
             } catch {
@@ -657,11 +678,12 @@ final class StudioViewModel: ObservableObject {
 
     func performAutoTransition() {
         let pass = obsWsPassword
+        let port = obsWsPort
         let tName = selectedTransitionName
         let dur = transitionDurationMs
         Task {
             do {
-                try await ObsWebSocketClient.triggerTransition(transitionName: tName, durationMs: dur, password: pass)
+                try await ObsWebSocketClient.triggerTransition(transitionName: tName, durationMs: dur, wsPort: port, password: pass)
                 logEvent(category: "SWITCHER", message: "AUTO (\(tName) \(dur)ms)")
                 await pollObsSilently()
             } catch {
@@ -674,9 +696,10 @@ final class StudioViewModel: ObservableObject {
         guard let state = obsStudioState else { return }
         let target = !state.snapshot.isStreaming
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setStreamActive(target, password: pass)
+                try await ObsWebSocketClient.setStreamActive(target, wsPort: port, password: pass)
                 logEvent(category: "OBS", message: target ? "Started OBS Stream" : "Stopped OBS Stream")
                 await pollObsSilently()
             } catch {
@@ -689,9 +712,10 @@ final class StudioViewModel: ObservableObject {
         guard let state = obsStudioState else { return }
         let target = !state.snapshot.isRecording
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setRecordActive(target, password: pass)
+                try await ObsWebSocketClient.setRecordActive(target, wsPort: port, password: pass)
                 logEvent(category: "OBS", message: target ? "Started OBS Recording" : "Stopped OBS Recording")
                 await pollObsSilently()
             } catch {
@@ -705,9 +729,10 @@ final class StudioViewModel: ObservableObject {
         let name = slots[slotIndex].obsInputName
         let db = slots[slotIndex].audio.volumeDb
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setInputVolumeDb(inputName: name, db: db, password: pass)
+                try await ObsWebSocketClient.setInputVolumeDb(inputName: name, db: db, wsPort: port, password: pass)
                 logEvent(category: "AUDIO", message: "\(name) → \(String(format: "%.1f", db)) dB")
             } catch {
                 recordObsError(error)
@@ -721,9 +746,10 @@ final class StudioViewModel: ObservableObject {
         let nextMute = !slots[slotIndex].audio.isMuted
         slots[slotIndex].audio.isMuted = nextMute
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setInputMute(inputName: name, muted: nextMute, password: pass)
+                try await ObsWebSocketClient.setInputMute(inputName: name, muted: nextMute, wsPort: port, password: pass)
                 logEvent(category: "AUDIO", message: "\(name) → \(nextMute ? "MUTED" : "UNMUTED")")
             } catch {
                 recordObsError(error)
@@ -736,9 +762,10 @@ final class StudioViewModel: ObservableObject {
         let name = slots[slotIndex].obsInputName
         let offset = slots[slotIndex].audio.syncOffsetMs
         let pass = obsWsPassword
+        let port = obsWsPort
         Task {
             do {
-                try await ObsWebSocketClient.setInputAudioSyncOffset(inputName: name, offsetMs: offset, password: pass)
+                try await ObsWebSocketClient.setInputAudioSyncOffset(inputName: name, offsetMs: offset, wsPort: port, password: pass)
                 logEvent(category: "AUDIO", message: "\(name) sync → \(offset) ms")
             } catch {
                 recordObsError(error)
@@ -751,15 +778,25 @@ final class StudioViewModel: ObservableObject {
     private func pollObsSilently() async {
         let tracked = slots.map(\.obsInputName)
         do {
-            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, password: obsWsPassword)
+            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, wsPort: obsWsPort, password: obsWsPassword)
             obsStudioState = state
+            obsConnectionState = .connected
+            obsLastConnectedAt = Date()
             obsLastError = nil
+            obsDiagnosticDetail = "OBS \(state.snapshot.obsVersion) • WS v\(state.obsWebSocketVersion) • Port \(obsWsPort)"
             if let firstT = state.transitions.first, !state.transitions.contains(selectedTransitionName) {
                 selectedTransitionName = firstT
             }
             syncLifecycleStates()
         } catch {
             obsStudioState = nil
+            if let wsErr = error as? ObsWebSocketError, wsErr.isAuthIssue {
+                obsConnectionState = .authError
+            } else {
+                obsConnectionState = .disconnected
+            }
+            obsLastError = error.localizedDescription
+            obsDiagnosticDetail = error.localizedDescription
             syncLifecycleStates()
         }
     }
@@ -767,11 +804,45 @@ final class StudioViewModel: ObservableObject {
     private func refreshDirectObsFrames() async {
         guard obsStudioState != nil else { return }
         let pass = obsWsPassword
+        let port = obsWsPort
         for slot in slots where !previewManager.runningSlotIds.contains(slot.id) {
-            if let data = try? await ObsWebSocketClient.fetchSourceScreenshot(sourceName: slot.obsInputName, imageWidth: 420, password: pass),
+            if let data = try? await ObsWebSocketClient.fetchSourceScreenshot(sourceName: slot.obsInputName, imageWidth: 420, wsPort: port, password: pass),
                let img = NSImage(data: data) {
                 previewManager.updateObsFrame(slotId: slot.id, image: img)
             }
+        }
+    }
+
+    func testObsConnection(saveOnSuccess: Bool) async {
+        obsTestInProgress = true
+        obsConnectionState = .connecting
+        obsLastError = nil
+        obsStatusMessage = isArabic ? "جاري اختبار الاتصال بـ OBS على المنفذ \(obsWsPort)…" : "Testing OBS WebSocket on port \(obsWsPort)…"
+        defer { obsTestInProgress = false }
+
+        do {
+            let diag = try await ObsWebSocketClient.testConnection(wsPort: obsWsPort, password: obsWsPassword)
+            if saveOnSuccess {
+                let ok = KeychainStore.saveObsPassword(obsWsPassword)
+                passwordSavedInKeychain = ok && !obsWsPassword.isEmpty
+            }
+            obsConnectionState = .connected
+            obsLastConnectedAt = Date()
+            obsLastError = nil
+            obsDiagnosticDetail = "OBS \(diag.obsVersion) • WS v\(diag.obsWebSocketVersion) • \(diag.sceneCount) scenes, \(diag.inputCount) inputs"
+            obsStatusMessage = saveOnSuccess
+                ? (isArabic ? "نجحت المصادقة مع OBS \(diag.obsVersion) وتم حفظ كلمة المرور في Keychain" : "Authenticated OBS \(diag.obsVersion) and saved to Keychain")
+                : (isArabic ? "الاتصال والمصادقة ناجحان مع OBS \(diag.obsVersion)" : "OBS \(diag.obsVersion) connection & auth verified")
+            logEvent(category: "OBS", message: "Verified OBS \(diag.obsVersion) WS v\(diag.obsWebSocketVersion) (\(diag.sceneCount) scenes)")
+            await runDiagnostics()
+        } catch {
+            obsStudioState = nil
+            if let wsErr = error as? ObsWebSocketError, wsErr.isAuthIssue {
+                obsConnectionState = .authError
+            } else {
+                obsConnectionState = .disconnected
+            }
+            recordObsError(error)
         }
     }
 
@@ -783,19 +854,29 @@ final class StudioViewModel: ObservableObject {
         systemPerf = SystemPerformanceMonitor.capture()
 
         let tracked = slots.map(\.obsInputName)
+        obsConnectionState = .connecting
         do {
-            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, password: obsWsPassword)
+            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, wsPort: obsWsPort, password: obsWsPassword)
             obsStudioState = state
+            obsConnectionState = .connected
+            obsLastConnectedAt = Date()
             obsLastError = nil
+            obsDiagnosticDetail = "OBS \(state.snapshot.obsVersion) • WS v\(state.obsWebSocketVersion) • Port \(obsWsPort)"
             obsStatusMessage = "OBS \(state.snapshot.obsVersion) Connected"
             for slot in slots {
-                if let v = try? await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, password: obsWsPassword) {
+                if let v = try? await ObsWebSocketClient.verifyCameraSource(sceneName: slot.obsSceneName, inputName: slot.obsInputName, wsPort: obsWsPort, password: obsWsPassword) {
                     applyVerification(v, forSlotId: slot.id)
                 }
             }
             syncLifecycleStates()
         } catch {
             obsStudioState = nil
+            if let wsErr = error as? ObsWebSocketError, wsErr.isAuthIssue {
+                obsConnectionState = .authError
+            } else {
+                obsConnectionState = .disconnected
+            }
+            obsDiagnosticDetail = error.localizedDescription
             recordObsError(error)
         }
     }
@@ -830,18 +911,15 @@ final class StudioViewModel: ObservableObject {
     }
 
     func savePasswordToKeychain() {
-        let ok = KeychainStore.saveObsPassword(obsWsPassword)
-        passwordSavedInKeychain = ok && !obsWsPassword.isEmpty
-        obsStatusMessage = ok
-            ? (isArabic ? "تم حفظ كلمة المرور في Keychain" : "Saved in Keychain")
-            : (isArabic ? "فشل الحفظ" : "Save failed")
+        Task { await testObsConnection(saveOnSuccess: true) }
     }
 
     func clearPasswordFromKeychain() {
         obsWsPassword = ""
         _ = KeychainStore.deleteObsPassword()
         passwordSavedInKeychain = false
-        obsStatusMessage = isArabic ? "تم مسح كلمة المرور" : "Password cleared"
+        obsStatusMessage = isArabic ? "تم مسح كلمة المرور من Keychain" : "Password cleared from Keychain"
+        Task { await pollObsSilently() }
     }
 
     private func recordObsError(_ error: Error) {

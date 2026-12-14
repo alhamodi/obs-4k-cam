@@ -6,16 +6,37 @@ struct TopBroadcastStatusBar: View {
     @ObservedObject var vm: StudioViewModel
     @Environment(\.colorScheme) private var scheme
 
+    private var obsDotColor: Color {
+        switch vm.obsConnectionState {
+        case .connected: return StudioPalette.previewGreen
+        case .connecting: return StudioPalette.warningAmber
+        case .authError: return StudioPalette.programRed
+        case .disconnected: return StudioPalette.programRed
+        }
+    }
+
+    private var obsStatusLabel: String {
+        switch vm.obsConnectionState {
+        case .connected:
+            let ver = vm.obsStudioState?.snapshot.obsVersion ?? ""
+            return "OBS \(ver) \(vm.isArabic ? "متصل" : "Connected")"
+        case .connecting:
+            return vm.isArabic ? "جاري الاتصال بـ OBS…" : "OBS Connecting…"
+        case .authError:
+            return vm.isArabic ? "خطأ مصادقة OBS" : "OBS Auth Error"
+        case .disconnected:
+            return vm.isArabic ? "OBS غير متصل" : "OBS Offline"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 14) {
             // OBS Connection Status
             HStack(spacing: 6) {
                 Circle()
-                    .fill(vm.obsStudioState != nil ? StudioPalette.previewGreen : StudioPalette.programRed)
+                    .fill(obsDotColor)
                     .frame(width: 8, height: 8)
-                Text(vm.obsStudioState != nil
-                     ? "OBS \(vm.obsStudioState!.snapshot.obsVersion)"
-                     : (vm.isArabic ? "OBS غير متصل" : "OBS Offline"))
+                Text(obsStatusLabel)
                     .font(.system(size: 12, weight: .semibold))
             }
 
@@ -857,6 +878,24 @@ struct CameraDetailEditor: View {
 struct ObsControlWorkspaceView: View {
     @ObservedObject var vm: StudioViewModel
 
+    private var statusColor: Color {
+        switch vm.obsConnectionState {
+        case .connected: return StudioPalette.previewGreen
+        case .connecting: return StudioPalette.warningAmber
+        case .authError: return StudioPalette.programRed
+        case .disconnected: return StudioPalette.programRed
+        }
+    }
+
+    private var statusTitle: String {
+        switch vm.obsConnectionState {
+        case .connected: return vm.isArabic ? "متصل بـ OBS Studio" : "OBS Studio Connected"
+        case .connecting: return vm.isArabic ? "جاري الاتصال بـ OBS Studio…" : "Connecting to OBS…"
+        case .authError: return vm.isArabic ? "خطأ في كلمة مرور OBS WebSocket" : "OBS Authentication Failed"
+        case .disconnected: return vm.isArabic ? "OBS غير متصل" : "OBS Studio Disconnected"
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -864,10 +903,11 @@ struct ObsControlWorkspaceView: View {
                     Text(vm.isArabic ? "التحكم المباشر بـ OBS Studio" : "OBS Studio WebSocket v5 Control")
                         .font(.title2.bold())
                     Spacer()
-                    Button(vm.isArabic ? "تحديث الحالة" : "Refresh") {
-                        Task { await vm.runDiagnostics() }
+                    Button(vm.isArabic ? "إعادة الاتصال" : "Reconnect") {
+                        Task { await vm.testObsConnection(saveOnSuccess: false) }
                     }
                     .buttonStyle(.bordered)
+                    .disabled(vm.obsTestInProgress)
 
                     Button(vm.isArabic ? "تجهيز كل المشاهد والمصادر" : "Provision All Scenes") {
                         vm.provisionAllObsScenes()
@@ -876,35 +916,113 @@ struct ObsControlWorkspaceView: View {
                     .disabled(vm.obsStudioState == nil || vm.obsConnectionBusy)
                 }
 
+                // Connection Status & Diagnostics Card
                 StudioCard {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(vm.isArabic ? "مصادقة OBS WebSocket (المنفذ 4455)" : "OBS WebSocket Authentication (Port 4455)")
+                        HStack(spacing: 10) {
+                            Circle().fill(statusColor).frame(width: 11, height: 11)
+                            Text(statusTitle)
+                                .font(.headline)
+                                .foregroundStyle(statusColor)
+                            Spacer()
+                            if let state = vm.obsStudioState {
+                                Text("OBS \(state.snapshot.obsVersion) • WS v\(state.obsWebSocketVersion) • \(String(format: "%.1f", state.activeFps)) FPS • CPU \(String(format: "%.1f", state.cpuUsage))%")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("127.0.0.1:\(vm.obsWsPort)")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let lastOk = vm.obsLastConnectedAt {
+                            Text("\(vm.isArabic ? "آخر اتصال ناجح:" : "Last Connected:") \(lastOk.formatted(date: .omitted, time: .standard))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if !vm.obsDiagnosticDetail.isEmpty {
+                            Text(vm.obsDiagnosticDetail)
+                                .font(.caption)
+                                .foregroundStyle(vm.obsConnectionState == .connected ? .secondary : statusColor)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+                // Authentication & Port Settings Card
+                StudioCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(vm.isArabic ? "إعدادات ومصادقة OBS WebSocket v5" : "OBS WebSocket v5 Authentication & Port")
                             .font(.headline)
 
                         HStack(spacing: 10) {
+                            Text(vm.isArabic ? "المنفذ:" : "Port:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("4455", value: $vm.obsWsPort, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 84)
+
                             SecureField(vm.isArabic ? "كلمة مرور OBS WebSocket" : "OBS WebSocket Password", text: $vm.obsWsPassword)
                                 .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 320)
+                                .frame(maxWidth: 300)
 
-                            Button(vm.isArabic ? "حفظ في Keychain" : "Save Keychain") {
-                                vm.savePasswordToKeychain()
-                            }.buttonStyle(.bordered)
+                            Button(vm.isArabic ? "اختبار الاتصال" : "Test Connection") {
+                                Task { await vm.testObsConnection(saveOnSuccess: false) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(vm.obsTestInProgress)
+
+                            Button(vm.isArabic ? "اختبار وحفظ في Keychain" : "Test & Save Keychain") {
+                                Task { await vm.testObsConnection(saveOnSuccess: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(vm.obsTestInProgress)
 
                             if vm.passwordSavedInKeychain {
-                                Button(vm.isArabic ? "حذف" : "Clear") {
+                                Button(vm.isArabic ? "حذف كلمة المرور" : "Clear", role: .destructive) {
                                     vm.clearPasswordFromKeychain()
-                                }.buttonStyle(.bordered)
+                                }
+                                .buttonStyle(.bordered)
                             }
                         }
 
                         if let err = vm.obsLastError, !err.isEmpty {
-                            Text("OBS Error: \(err)")
+                            Text(err)
                                 .font(.caption)
                                 .foregroundStyle(StudioPalette.programRed)
                         } else if !vm.obsStatusMessage.isEmpty {
                             Text(vm.obsStatusMessage)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                // Live OBS Scenes & Inputs Inspection
+                if let state = vm.obsStudioState {
+                    StudioCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(vm.isArabic
+                                 ? "المشاهد والمصادر الحية في OBS (\(state.scenes.count) مشاهد • \(state.allInputs.count) مصادر)"
+                                 : "Live OBS Scenes & Inputs (\(state.scenes.count) scenes • \(state.allInputs.count) inputs)")
+                                .font(.headline)
+                            Text("\(vm.isArabic ? "المشاهد:" : "Scenes:") \(state.scenes.joined(separator: "  •  "))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(state.allInputs) { inp in
+                                        Text("\(inp.inputName) [\(inp.inputKind)]")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                            }
                         }
                     }
                 }
