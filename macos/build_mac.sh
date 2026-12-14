@@ -88,10 +88,10 @@ rm -rf "$DMG_STAGE" "$DMG_PRIMARY" "$DMG_VERSIONED"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "OBS 4K Cam v3.2.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PRIMARY"
+hdiutil create -volname "OBS 4K Cam v4.0.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PRIMARY"
 rm -rf "$DMG_STAGE"
 cp "$DMG_PRIMARY" "$DMG_VERSIONED"
 
-(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-macOS.dmg" "OBS-4K-Cam-v3.2.0-macOS.dmg" > "SHA256SUMS.txt")
+(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-macOS.dmg" "OBS-4K-Cam-v4.0.0-macOS.dmg" > "SHA256SUMS.txt")
 echo "Built & verified: $APP_DIR"
 echo "DMG ready: $DMG_PRIMARY"
