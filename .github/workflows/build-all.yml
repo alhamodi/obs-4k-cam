@@ -36,16 +36,8 @@ jobs:
           chmod +x gradlew
           set -o pipefail
           if ! ./gradlew :obscam:testDebugUnitTest :obscam:lintDebug --no-daemon 2>&1 | tee /tmp/android-ci.log; then
-            python3 -c '
-          import re
-          lines = open("/tmp/android-ci.log", errors="replace").splitlines()
-          pat = re.compile(r"error:|e: |FAILED|FAILURE:|AssertionError|Lint found|Exception:|Error:", re.I)
-          hits = [l for l in lines if pat.search(l)][:25]
-          if not hits:
-              hits = lines[-20:]
-          for h in hits:
-              print("::error::" + h[:300])
-          '
+            grep -iE "error:|e: |FAILED|FAILURE|Assertion|Lint found|Exception|Could not" /tmp/android-ci.log | head -n 10 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
+            tail -n 5 /tmp/android-ci.log | while IFS= read -r l; do echo "::error::${l:0:300}"; done
             exit 1
           fi
 
@@ -112,16 +104,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
             build 2>&1 | tee /tmp/ios-ci.log; then
-            python3 -c '
-          import re
-          lines = open("/tmp/ios-ci.log", errors="replace").splitlines()
-          pat = re.compile(r"error:|fatal error:|BUILD FAILED|Could not|No such", re.I)
-          hits = [l for l in lines if pat.search(l)][:25]
-          if not hits:
-              hits = lines[-20:]
-          for h in hits:
-              print("::error::" + h[:300])
-          '
+            grep -iE "error:|fatal error:|BUILD FAILED|Could not|No such" /tmp/ios-ci.log | head -n 10 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
+            tail -n 5 /tmp/ios-ci.log | while IFS= read -r l; do echo "::error::${l:0:300}"; done
             exit 1
           fi
           mkdir -p ../dist-ios
