@@ -36,7 +36,7 @@ jobs:
       - name: Validate Cloud Deployment Blueprints
         run: |
           ruby -ryaml -e 'YAML.load_file("deploy/render.yaml"); YAML.load_file("deploy/docker-compose.yml")'
-          python3 -c 'import json; json.load(open("deploy/railway.json")); assert "FROM python:" in open("deploy/Dockerfile").read(); assert "internal_port = 9440" in open("deploy/fly.toml"); print("CLOUD_CONFIGS_VALID")'
+          python3 -c 'import json; json.load(open("deploy/railway.json")); assert "FROM python:" in open("deploy/Dockerfile").read(); assert "internal_port = 9440" in open("deploy/fly.toml").read(); print("CLOUD_CONFIGS_VALID")'
 
   build-android:
     runs-on: ubuntu-latest
