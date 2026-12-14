@@ -78,6 +78,16 @@ struct TopBroadcastStatusBar: View {
 
             Spacer()
 
+            Button {
+                vm.openAddCameraQrSheet()
+            } label: {
+                Label(vm.isArabic ? "+ إضافة كاميرا QR" : "+ ADD CAMERA", systemImage: "qrcode")
+                    .font(.system(size: 11.5, weight: .bold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(StudioPalette.studioBlue)
+            .controlSize(.small)
+
             // Real System Performance
             HStack(spacing: 10) {
                 Text("RAM \(vm.systemPerf.appMemoryMb) MB")
@@ -240,7 +250,8 @@ struct ProductionStudioView: View {
                             onSelect: { vm.selectedSlotId = slot.id },
                             onPreview: { vm.sendSlotToPreview(slot) },
                             onCut: { vm.cutToSlot(slot) },
-                            onToggleReceiver: { vm.toggleIngestReceiver(forSlot: slot) }
+                            onToggleReceiver: { vm.toggleIngestReceiver(forSlot: slot) },
+                            onWebRtcTelemetry: { slotId, tel in vm.ingestWebRtcTelemetry(slotId: slotId, telemetry: tel) }
                         )
                     }
                 }
@@ -263,6 +274,7 @@ struct BroadcastCameraTile: View {
     let onPreview: () -> Void
     let onCut: () -> Void
     let onToggleReceiver: () -> Void
+    let onWebRtcTelemetry: @MainActor (String, WebRtcTelemetry) -> Void
 
     private var tallyBorderColor: Color? {
         switch slot.tally {
@@ -284,17 +296,25 @@ struct BroadcastCameraTile: View {
                     Text(slot.customName)
                         .font(.subheadline.bold())
                         .lineLimit(1)
+                    Text(slot.transportType.rawValue)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(slot.transportType == .webrtc ? StudioPalette.studioBlue.opacity(0.24) : Color.primary.opacity(0.08), in: Capsule())
                     Spacer()
                     CameraStateBadge(state: slot.connectionState, arabic: arabic)
                     TallyBadgeView(tally: slot.tally, arabic: arabic)
                 }
 
-                // Video Frame Area (Real Decoded Video OR Honest Diagnostic Card — NEVER static fake video)
+                // Video Frame Area (Real WebRTC live view OR Real SRT Decoded Frames OR Diagnostic Card)
                 ZStack {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(Color.black.opacity(0.85))
 
-                    if let image, slot.connectionState == .live || slot.connectionState == .decoding {
+                    if slot.transportType == .webrtc, let rtcUrl = slot.webrtcReceiverUrl {
+                        WebRtcPreviewView(urlString: rtcUrl, slotId: slot.id, onTelemetry: onWebRtcTelemetry)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else if let image, slot.connectionState == .live || slot.connectionState == .decoding {
                         Image(nsImage: image)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -319,7 +339,11 @@ struct BroadcastCameraTile: View {
 
                 // Telemetry Strip
                 HStack(spacing: 8) {
-                    if let dev = slot.device {
+                    if let ws = slot.webrtcStats, slot.transportType == .webrtc {
+                        MetricChipView(label: "WebRTC", value: "\(ws.width)x\(ws.height)@\(ws.fps)")
+                        MetricChipView(label: "RATE", value: "\(ws.bitrateKbps)k")
+                        MetricChipView(label: "RTT", value: "\(ws.rttMs)ms")
+                    } else if let dev = slot.device {
                         MetricChipView(label: "RES/FPS", value: "\(dev.resolution)@\(Int(max(slot.diagnostics.decodedFps, Double(dev.fps))))")
                         MetricChipView(label: "RATE", value: String(format: "%.1fM", dev.mbps))
                         MetricChipView(label: "RTT", value: "\(dev.rttMs)ms")
@@ -1213,5 +1237,203 @@ struct SettingsWorkspaceView: View {
             }
             .padding(18)
         }
+    }
+}
+
+struct AddCameraQrSheet: View {
+    @ObservedObject var vm: StudioViewModel
+
+    private var selectedSlot: CameraSlot? {
+        vm.slots.first(where: { $0.id == vm.selectedSlotId }) ?? vm.slots.first
+    }
+
+    private var qrPayloadString: String {
+        guard let sess = vm.activeQrSession else {
+            return selectedSlot.map { SrtUrlBuilder.callerUrl(hostIp: vm.selectedIp, port: $0.srtPort) } ?? ""
+        }
+        return vm.qrTransportMode == .webrtc ? sess.publicPairUrl : sess.srtDeepLink
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(vm.isArabic ? "ربط كاميرا عبر QR" : "Universal QR Camera Connect")
+                        .font(.title2.bold())
+                    Text(vm.isArabic
+                         ? "امسح الرمز بكاميرا الهاتف للاتصال الفوري عبر المتصفح (WebRTC) أو عبر التطبيق الأصلي (SRT)."
+                         : "Scan with any phone camera for Instant Web Camera (WebRTC) or Native SRT App.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    vm.showAddCameraSheet = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+
+            HStack(alignment: .top, spacing: 20) {
+                // QR Card
+                VStack(spacing: 12) {
+                    let payload = qrPayloadString
+                    if !payload.isEmpty, let qr = QrCodeHelper.renderImage(text: payload, size: 220) {
+                        Image(nsImage: qr)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 220, height: 220)
+                            .padding(12)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color.black.opacity(0.25))
+                            .frame(width: 244, height: 244)
+                            .overlay(ProgressView())
+                    }
+
+                    if let sess = vm.activeQrSession {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(sess.phoneConnected ? StudioPalette.previewGreen : StudioPalette.warningAmber)
+                                .frame(width: 8, height: 8)
+                            Text(sess.phoneConnected
+                                 ? (vm.isArabic
+                                    ? "الهاتف متصل: \(sess.phoneDeviceName ?? "Phone")"
+                                    : "Phone Connected: \(sess.phoneDeviceName ?? "Phone")")
+                                 : (vm.isArabic ? "بانتظار مسح الرمز..." : "Waiting for scan..."))
+                                .font(.caption.bold())
+                        }
+                        Text("\(vm.isArabic ? "ينتهي:" : "Expires:") \(sess.expiresAt.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 252)
+
+                // Settings & Status Column
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(vm.isArabic ? "قناة الكاميرا المستهدفة" : "Target Camera Slot")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { vm.selectedSlotId },
+                            set: { newId in
+                                vm.selectedSlotId = newId
+                                Task { await vm.generateQrPairingSession(forSlotId: newId) }
+                            }
+                        )) {
+                            ForEach(vm.slots) { slot in
+                                Text("CAM \(slot.slotNumber) • \(slot.customName) (SRT :\(slot.srtPort))")
+                                    .tag(slot.id)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(vm.isArabic ? "وضع الاتصال" : "Connection Mode")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { vm.qrTransportMode },
+                            set: { newMode in
+                                vm.qrTransportMode = newMode
+                                Task { await vm.generateQrPairingSession(forSlotId: vm.selectedSlotId) }
+                            }
+                        )) {
+                            Text(vm.isArabic ? "ويب فوري بدون تثبيت (WebRTC)" : "Instant Web Camera (WebRTC)").tag(CameraTransportType.webrtc)
+                            Text(vm.isArabic ? "التطبيق الأصلي (SRT 4K)" : "Native App (SRT 4K)").tag(CameraTransportType.srt)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    Toggle(isOn: $vm.autoSyncObsOnPair) {
+                        Text(vm.isArabic ? "إضافة/تحديث المصدر في OBS تلقائياً عند الاتصال" : "Auto-add/sync source in OBS Studio when paired")
+                            .font(.callout)
+                    }
+
+                    StudioCard {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Image(systemName: vm.pairingManager.isHubRunning ? "lock.shield.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(vm.pairingManager.isHubRunning ? StudioPalette.previewGreen : StudioPalette.warningAmber)
+                                Text(vm.isArabic ? "مركز الإشارات والربط الآمن" : "Universal Signaling Hub")
+                                    .font(.caption.bold())
+                                Spacer()
+                                Text(":\(vm.pairingManager.localPort)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(vm.pairingManager.tunnelStatusText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if let err = vm.qrError ?? vm.pairingManager.hubError {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(StudioPalette.programRed)
+                            }
+                        }
+                    }
+
+                    if !qrPayloadString.isEmpty {
+                        Text(qrPayloadString)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(qrPayloadString, forType: .string)
+                            vm.qrCopiedLink = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { vm.qrCopiedLink = false }
+                        } label: {
+                            Label(vm.qrCopiedLink
+                                  ? (vm.isArabic ? "تم النسخ" : "Copied")
+                                  : (vm.isArabic ? "نسخ الرابط" : "Copy Link"),
+                                  systemImage: vm.qrCopiedLink ? "checkmark" : "doc.on.doc")
+                        }
+                        .disabled(qrPayloadString.isEmpty)
+
+                        Button {
+                            Task { await vm.generateQrPairingSession(forSlotId: vm.selectedSlotId) }
+                        } label: {
+                            Label(vm.isArabic ? "رمز جديد" : "New Token", systemImage: "arrow.clockwise")
+                        }
+
+                        Button(role: .destructive) {
+                            Task { await vm.revokeActiveQrSession() }
+                        } label: {
+                            Label(vm.isArabic ? "إلغاء الجلسة" : "Revoke", systemImage: "xmark.shield")
+                        }
+                        .disabled(vm.activeQrSession == nil)
+
+                        Spacer()
+
+                        Button(vm.isArabic ? "تم" : "Done") {
+                            vm.showAddCameraSheet = false
+                        }
+                        .keyboardShortcut(.defaultAction)
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 680, height: 420)
+        .environment(\.layoutDirection, vm.isArabic ? .rightToLeft : .leftToRight)
     }
 }

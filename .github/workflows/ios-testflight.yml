@@ -1,0 +1,157 @@
+name: iOS TestFlight Distribution (OBS 4K Cam)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Release version label (e.g. v3.2.0)"
+        required: false
+        default: "v3.2.0"
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  testflight-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Apple Signing Secrets
+        id: check_secrets
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_JSON: ${{ secrets.APP_STORE_CONNECT_API_KEY_JSON }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE_P12_BASE64" ] || [ -z "$APPLE_PROVISIONING_PROFILE_BASE64" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "BLOCKED: Apple Developer Distribution certificate (APPLE_CERTIFICATE_P12_BASE64) or Provisioning Profile (APPLE_PROVISIONING_PROFILE_BASE64) GitHub Secrets are not configured."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: brew install xcodegen
+
+      - name: Import Apple Certificate & Provisioning Profile
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/dist.p12"
+          PP_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          echo "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PP_PATH"
+
+          security create-keychain -p "temp-keychain-pass" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "temp-keychain-pass" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+          cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+
+      - name: Archive & Export Signed IPA
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          cd ios
+          xcodegen generate
+          xcodebuild archive \
+            -project Obs4KCam.xcodeproj \
+            -scheme Obs4KCam \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Obs4KCam.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
+
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>$TEAM_ID</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.obscam.srt4k</key>
+              <string>$PROFILE_NAME</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          mkdir -p "$RUNNER_TEMP/export"
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Obs4KCam.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+
+          IPA_SRC=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+          mkdir -p dist-ios-signed
+          cp "$IPA_SRC" dist-ios-signed/OBS-4K-Cam-iOS.ipa
+          (cd dist-ios-signed && sha256sum OBS-4K-Cam-iOS.ipa > SHA256SUMS-ios.txt)
+
+      - name: Upload Signed IPA Artifact
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-iOS-Signed-IPA
+          path: dist-ios-signed/*
+
+      - name: Upload to TestFlight (Optional when API key secret present)
+        if: steps.check_secrets.outputs.ready == 'true' && secrets.APP_STORE_CONNECT_API_KEY_JSON != ''
+        env:
+          APP_STORE_CONNECT_API_KEY_JSON: ${{ secrets.APP_STORE_CONNECT_API_KEY_JSON }}
+        run: |
+          python3 -c '
+          import json, os
+          d = json.loads(os.environ["APP_STORE_CONNECT_API_KEY_JSON"])
+          os.makedirs(os.path.expanduser("~/.appstoreconnect/private_keys"), exist_ok=True)
+          with open(os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{d[\"key_id\"]}.p8"), "w") as f:
+              f.write(d["private_key"])
+          print(d["key_id"], d["issuer_id"])
+          ' > /tmp/asc_ids.txt
+          read -r KEY_ID ISSUER_ID < /tmp/asc_ids.txt
+          xcrun altool --upload-app --type ios \
+            --file dist-ios-signed/OBS-4K-Cam-iOS.ipa \
+            --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
+          rm -rf "$HOME/.appstoreconnect" /tmp/asc_ids.txt
+
+      - name: Report Blocked Signing Status (Honest Reporting)
+        if: steps.check_secrets.outputs.ready != 'true'
+        run: |
+          mkdir -p dist-ios-status
+          cat > dist-ios-status/IOS_TESTFLIGHT_STATUS.txt <<'EOF'
+          STATUS: BLOCKED (Apple Developer signing credentials missing)
+          To produce a signed TestFlight/App Store OBS-4K-Cam-iOS.ipa, add these GitHub Repository Secrets:
+          - APPLE_CERTIFICATE_P12_BASE64
+          - APPLE_CERTIFICATE_PASSWORD
+          - APPLE_PROVISIONING_PROFILE_BASE64
+          - APP_STORE_CONNECT_API_KEY_JSON (optional for automatic TestFlight upload)
+          Meanwhile, iPhone users can scan the OBS 4K Cam QR code using Safari / PWA without installing an IPA.
+          EOF
+          cat dist-ios-status/IOS_TESTFLIGHT_STATUS.txt
+
+      - name: Upload Signing Status Note
+        if: steps.check_secrets.outputs.ready != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-iOS-Signing-Status
+          path: dist-ios-status/*

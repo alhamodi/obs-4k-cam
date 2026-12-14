@@ -2,7 +2,7 @@ name: Build & Release OBS 4K Cam
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, v3.2-universal-connect ]
     tags:
       - 'v*'
   pull_request:
@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   build-android:
@@ -52,13 +54,18 @@ jobs:
         run: |
           mkdir -p dist-android
           ./gradlew :obscam:assembleDebug :obscam:assembleRelease :obscam:bundleRelease --no-daemon
-          cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-v2.0.0-Android-debug.apk
+          cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-v3.2.0-Android-debug.apk
+          cp obscam/build/outputs/bundle/release/obscam-release.aab dist-android/OBS-4K-Cam-Android.aab
           if [ -n "$ANDROID_KEYSTORE_PATH" ]; then
-            cp obscam/build/outputs/apk/release/obscam-release.apk dist-android/OBS-4K-Cam-v2.0.0-Android-release-signed.apk
-            cp obscam/build/outputs/bundle/release/obscam-release.aab dist-android/OBS-4K-Cam-v2.0.0-Android-release-signed.aab
+            cp obscam/build/outputs/apk/release/obscam-release.apk dist-android/OBS-4K-Cam-Android.apk
+            echo "STATUS: SIGNED release APK (keystore configured) + debug APK + release AAB" > dist-android/ANDROID_SIGNING_STATUS.txt
           else
-            cp obscam/build/outputs/apk/release/obscam-release-unsigned.apk dist-android/OBS-4K-Cam-v2.0.0-Android-release-unsigned.apk
-            cp obscam/build/outputs/bundle/release/obscam-release.aab dist-android/OBS-4K-Cam-v2.0.0-Android-release-unsigned.aab
+            # Release unsigned APKs are rejected by Android PackageInstaller; distribute installable debug-signed APK alongside AAB.
+            cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-Android.apk
+            cat > dist-android/ANDROID_SIGNING_STATUS.txt <<'EOF'
+          STATUS: OBS-4K-Cam-Android.apk uses the standard Android debug signing key so it can be installed directly via APK sideload without failing PackageInstaller verification.
+          OBS-4K-Cam-Android.aab is unsigned until ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD GitHub Secrets are configured.
+          EOF
           fi
           (cd dist-android && sha256sum * > SHA256SUMS-android.txt)
 
@@ -76,7 +83,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode Project & Build iOS Target
+      - name: Parse & Build iOS Project (Unsigned Archive Verification)
         run: |
           cd ios
           xcodegen generate
@@ -90,21 +97,19 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
             build
-          mkdir -p ../dist-ios ipa_stage/Payload
-          cp -R build/Build/Products/Release-iphoneos/Obs4KCam.app ipa_stage/Payload/
-          (cd ipa_stage && zip -r ../../dist-ios/OBS-4K-Cam-v2.0.0-iOS-UNSIGNED.ipa Payload)
+          mkdir -p ../dist-ios
           cat <<'EOF' > ../dist-ios/IOS_SIGNING_STATUS.txt
-          OBS 4K Cam v2.0.0 - iOS Signing Status
-          --------------------------------------
-          This IPA was built in a CI environment without an Apple Developer Distribution certificate or provisioning profile.
-          It is UNSIGNED and CANNOT be installed directly on standard consumer iOS devices as-is.
-          To install on an iPhone/iPad:
-          1. Open ios/Obs4KCam.xcodeproj in Xcode on a Mac, select your Apple Team, and build directly to your device, OR
-          2. Sign and sideload OBS-4K-Cam-v2.0.0-iOS-UNSIGNED.ipa using AltStore / Sideloadly / your Apple Developer signing profile.
+          OBS 4K Cam v3.2.0 - iOS Distribution Status
+          -------------------------------------------
+          iOS native binary compiled & verified cleanly in Xcode, but an UNSIGNED IPA is NOT installable on standard consumer iOS devices and is therefore NOT attached as a Release IPA.
+          To obtain a consumer-installable signed IPA / TestFlight build:
+          1. Run `.github/workflows/ios-testflight.yml` after adding Apple Developer signing secrets (APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APP_STORE_CONNECT_API_KEY_JSON), OR
+          2. Open `ios/Obs4KCam.xcodeproj` in Xcode on a Mac and run directly to your iPhone with your Apple ID / Team.
+          Meanwhile, any iPhone can connect immediately with zero installation by scanning the macOS QR Code in Safari (Instant Web Camera PWA via WebRTC).
           EOF
           (cd ../dist-ios && shasum -a 256 * > SHA256SUMS-ios.txt)
 
-      - name: Upload iOS Artifacts
+      - name: Upload iOS Build Status Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OBS-4K-Cam-iOS
@@ -119,8 +124,11 @@ jobs:
         run: |
           chmod +x macos/build_mac.sh
           ./macos/build_mac.sh
+          hdiutil verify macos/build/OBS-4K-Cam-macOS.dmg
+          codesign --verify --deep --strict "macos/build/OBS 4K Cam.app"
           mkdir -p dist-macos
-          cp macos/build/*.dmg dist-macos/
+          cp macos/build/OBS-4K-Cam-macOS.dmg dist-macos/
+          cp macos/build/OBS-4K-Cam-v3.2.0-macOS.dmg dist-macos/
           (cd macos/build && zip -r ../../dist-macos/OBS-4K-Cam-macOS.app.zip "OBS 4K Cam.app")
           (cd dist-macos && shasum -a 256 * > SHA256SUMS-macos.txt)
 
@@ -130,8 +138,36 @@ jobs:
           name: OBS-4K-Cam-macOS
           path: dist-macos/*
 
+  build-pwa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test Python Signaling & Security Suite
+        run: |
+          python3 -m py_compile web/server/signaling_server.py
+          python3 web/server/test_signaling.py
+
+      - name: Stage & Upload PWA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBS-4K-Cam-PWA
+          path: web/pwa/
+
+      - name: Upload GitHub Pages Bundle
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v3.2-universal-connect' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/pwa
+
+      - name: Deploy PWA to GitHub Pages
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v3.2-universal-connect' || startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        id: deployment
+        uses: actions/deploy-pages@v4
+
   release:
-    needs: [build-android, build-ios, build-macos]
+    needs: [build-android, build-ios, build-macos, build-pwa]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -142,18 +178,22 @@ jobs:
         with:
           path: release-assets
 
-      - name: Flatten & Generate Combined SHA256SUMS
+      - name: Assemble Release Files & Generate SHA256SUMS.txt
         run: |
           mkdir -p final-release
-          find release-assets -type f -exec cp {} final-release/ \;
-          rm -f final-release/SHA256SUMS-*.txt
+          cp release-assets/OBS-4K-Cam-macOS/OBS-4K-Cam-macOS.dmg final-release/
+          cp release-assets/OBS-4K-Cam-Android/OBS-4K-Cam-Android.apk final-release/
+          cp release-assets/OBS-4K-Cam-Android/OBS-4K-Cam-Android.aab final-release/
+          cp release-assets/OBS-4K-Cam-Android/ANDROID_SIGNING_STATUS.txt final-release/
+          cp release-assets/OBS-4K-Cam-iOS/IOS_SIGNING_STATUS.txt final-release/
+          cp INSTALLATION_GUIDE.md final-release/
           (cd final-release && sha256sum * > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "OBS 4K Cam ${{ github.ref_name }}"
-          body_path: RELEASE_NOTES.md
+          body_path: INSTALLATION_GUIDE.md
           files: final-release/*
           draft: false
           prerelease: false

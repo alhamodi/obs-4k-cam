@@ -70,7 +70,16 @@ final class StudioViewModel: ObservableObject {
     @Published var systemPerf: SystemPerformanceSnapshot = SystemPerformanceMonitor.capture()
     @Published var virtualCameraStatus: VirtualCameraInstallState = VirtualCameraExtensionInspector.inspectStatus()
 
+    // v3.2 Universal QR & WebRTC Connect
+    @Published var showAddCameraSheet: Bool = false
+    @Published var activeQrSession: PairingSessionInfo? = nil
+    @Published var autoSyncObsOnPair: Bool = true
+    @Published var qrTransportMode: CameraTransportType = .webrtc
+    @Published var qrError: String? = nil
+    @Published var qrCopiedLink: Bool = false
+
     let previewManager = SrtVideoPreviewManager()
+    let pairingManager = UniversalPairingManager()
 
     private let responder = UdpDiscoveryResponder()
     private let commandQueue = RemoteCommandQueue()
@@ -144,10 +153,19 @@ final class StudioViewModel: ObservableObject {
                 self.syncLifecycleStates()
                 if self.tickCount % 2 == 0 {
                     self.refreshInterfaces()
+                    await self.pairingManager.pollSessionStates()
+                    if let tok = self.activeQrSession?.token,
+                       let updated = self.pairingManager.activeSessions.first(where: { $0.token == tok }) {
+                        self.activeQrSession = updated
+                    }
                     await self.pollObsSilently()
                 }
                 await self.refreshDirectObsFrames()
             }
+        }
+
+        Task {
+            await self.pairingManager.startHubIfNeeded()
         }
 
         terminateObserver = NotificationCenter.default.addObserver(
@@ -174,6 +192,88 @@ final class StudioViewModel: ObservableObject {
         timer = nil
         responder.stop()
         previewManager.stopAll()
+        pairingManager.stopHub()
+    }
+
+    // MARK: - Universal QR Pairing & WebRTC Receiver
+
+    func openAddCameraQrSheet(forSlot explicitSlot: CameraSlot? = nil) {
+        let target = explicitSlot
+            ?? slots.first(where: { $0.connectionState == .disconnected && $0.activePairingToken == nil })
+            ?? selectedSlot
+            ?? slots.first
+        if let target {
+            selectedSlotId = target.id
+        }
+        showAddCameraSheet = true
+        Task { await generateQrPairingSession(forSlotId: target?.id) }
+    }
+
+    func generateQrPairingSession(forSlotId slotId: String? = nil) async {
+        let targetId = slotId ?? selectedSlotId
+        guard let idx = slots.firstIndex(where: { $0.id == targetId }) else { return }
+        qrError = nil
+        let hostIp = selectedIp.isEmpty ? "127.0.0.1" : selectedIp
+        do {
+            let info = try await pairingManager.createPairingSession(
+                forSlot: slots[idx],
+                studioName: Host.current().localizedName ?? "OBS 4K Cam Studio",
+                hostIp: hostIp,
+                ttlSeconds: 300
+            )
+            slots[idx].transportType = qrTransportMode
+            slots[idx].activePairingToken = info.token
+            slots[idx].webrtcReceiverUrl = info.receiverStudioUrl
+            slots[idx].obsBrowserReceiverUrl = info.receiverObsUrl
+            activeQrSession = info
+            logEvent(category: "QR", message: "Issued QR pairing session for CAM \(slots[idx].slotNumber) (\(qrTransportMode.rawValue))")
+            syncLifecycleStates()
+            if autoSyncObsOnPair && obsStudioState != nil {
+                addOrUpdateCameraInObs(slot: slots[idx])
+            }
+        } catch {
+            qrError = error.localizedDescription
+            logEvent(category: "QR", message: "QR creation failed: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func revokeActiveQrSession() async {
+        guard let sess = activeQrSession else { return }
+        await pairingManager.revokeSession(token: sess.token)
+        if let idx = slots.firstIndex(where: { $0.id == sess.slotId }) {
+            slots[idx].activePairingToken = nil
+            slots[idx].webrtcReceiverUrl = nil
+            slots[idx].obsBrowserReceiverUrl = nil
+            slots[idx].webrtcStats = nil
+        }
+        activeQrSession = nil
+        logEvent(category: "QR", message: "Revoked pairing session for \(sess.cameraName)")
+        syncLifecycleStates()
+    }
+
+    func ingestWebRtcTelemetry(slotId: String, telemetry: WebRtcTelemetry) {
+        guard let idx = slots.firstIndex(where: { $0.id == slotId }) else { return }
+        let wasLive = slots[idx].connectionState == .live
+        slots[idx].webrtcStats = telemetry
+        slots[idx].diagnostics.decodedFps = Double(telemetry.fps)
+        slots[idx].diagnostics.rttMs = telemetry.rttMs
+        slots[idx].diagnostics.packetLoss = telemetry.packetLoss
+        if let lf = telemetry.lastFrameAt {
+            slots[idx].diagnostics.lastFrameAt = lf
+        }
+        slots[idx].diagnostics.decoderStatus = telemetry.framesDecoded > 0 ? "WebRTC Hardware Video" : telemetry.connectionState
+        let pt = TelemetryPoint(mbps: Double(telemetry.bitrateKbps) / 1000.0, fps: telemetry.fps, rttMs: telemetry.rttMs)
+        slots[idx].telemetryHistory.append(pt)
+        if slots[idx].telemetryHistory.count > 60 {
+            slots[idx].telemetryHistory.removeFirst(slots[idx].telemetryHistory.count - 60)
+        }
+        syncLifecycleStates()
+        if !wasLive && slots[idx].connectionState == .live {
+            logEvent(category: "WEBRTC", message: "CAM \(slots[idx].slotNumber) is LIVE via WebRTC (\(telemetry.width)x\(telemetry.height)@\(telemetry.fps))")
+            if autoSyncObsOnPair && obsStudioState != nil {
+                addOrUpdateCameraInObs(slot: slots[idx])
+            }
+        }
     }
 
     // MARK: - Slots & Lifecycle
@@ -282,6 +382,10 @@ final class StudioViewModel: ObservableObject {
             let decErr = previewManager.decoderErrors[slotId]
             let decFps = previewManager.measuredFpsBySlot[slotId] ?? 0.0
             let hasHb = slots[idx].device != nil && now.timeIntervalSince(slots[idx].device!.lastSeen) <= 10.0
+            let sessionForSlot = slots[idx].activePairingToken.flatMap { tok in
+                pairingManager.activeSessions.first(where: { $0.token == tok })
+            }
+            let wStats = slots[idx].webrtcStats
 
             let state = CameraLifecycleEngine.evaluateState(
                 hasRecentHeartbeat: hasHb,
@@ -292,6 +396,11 @@ final class StudioViewModel: ObservableObject {
                 routingMode: slots[idx].routingMode,
                 obsVerification: slots[idx].obsVerification,
                 previouslyConnected: slots[idx].isConnected,
+                transportType: slots[idx].transportType,
+                webrtcFramesDecoded: wStats?.framesDecoded ?? 0,
+                webrtcLastFrameAt: wStats?.lastFrameAt,
+                webrtcPhoneConnected: sessionForSlot?.phoneConnected ?? false,
+                hasActivePairingSession: sessionForSlot != nil,
                 now: now
             )
             slots[idx].connectionState = state
@@ -359,12 +468,22 @@ final class StudioViewModel: ObservableObject {
         obsConnectionBusy = true
         Task {
             do {
-                let v = try await ObsWebSocketClient.addOrUpdateCamera(
-                    sceneName: slot.obsSceneName,
-                    inputName: slot.obsInputName,
-                    srtUrl: slot.effectiveObsInputUrl,
-                    password: pass
-                )
+                let v: ObsMediaVerification
+                if slot.transportType == .webrtc, let rxUrl = slot.obsBrowserReceiverUrl, !rxUrl.isEmpty {
+                    v = try await ObsWebSocketClient.addOrUpdateWebRtcCamera(
+                        sceneName: slot.obsSceneName,
+                        inputName: slot.obsInputName,
+                        receiverUrl: rxUrl,
+                        password: pass
+                    )
+                } else {
+                    v = try await ObsWebSocketClient.addOrUpdateCamera(
+                        sceneName: slot.obsSceneName,
+                        inputName: slot.obsInputName,
+                        srtUrl: slot.effectiveObsInputUrl,
+                        password: pass
+                    )
+                }
                 applyVerification(v, forSlotId: slot.id)
                 obsLastError = nil
                 obsStatusMessage = "OBS synced: \(slot.obsInputName) (\(v.mediaState))"
@@ -764,6 +883,9 @@ struct ContentView: View {
         .frame(minWidth: 1120, minHeight: 740)
         .preferredColorScheme(colorSchemeOverride)
         .environment(\.layoutDirection, vm.isArabic ? .rightToLeft : .leftToRight)
+        .sheet(isPresented: $vm.showAddCameraSheet) {
+            AddCameraQrSheet(vm: vm)
+        }
         .task {
             await vm.runDiagnostics()
         }

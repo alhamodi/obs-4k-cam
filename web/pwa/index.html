@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>OBS 4K Cam — Universal Camera Connect</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0e1117" />
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #0e1117; --card: #161b22; --border: rgba(255,255,255,0.12);
+      --text: #f3f4f6; --muted: #9ca3af; --blue: #2563eb; --green: #16a34a; --red: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh; padding: 20px;
+      display: flex; flex-direction: column; align-items: center;
+    }
+    .wrap { width: 100%; max-width: 680px; display: flex; flex-direction: column; gap: 16px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 38px; height: 38px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .badge {
+      display: inline-flex; width: fit-content; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 700; background: rgba(37,99,235,0.2); color: #93c5fd;
+    }
+    .btn {
+      display: inline-flex; justify-content: center; align-items: center; gap: 8px;
+      padding: 13px 16px; border-radius: 12px; border: 0; cursor: pointer;
+      font-size: 15px; font-weight: 700; text-decoration: none; color: #fff;
+      background: var(--blue);
+    }
+    .btn.green { background: var(--green); }
+    .btn.secondary { background: rgba(255,255,255,0.08); border: 1px solid var(--border); }
+    input {
+      width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: #0b0e14; color: var(--text); font-size: 14px;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="./assets/icon.svg" alt="OBS 4K Cam" />
+        <div>
+          <strong style="font-size:18px;">OBS 4K Cam v3.2</strong>
+          <div id="subTitle" class="muted">ربط أي هاتف بكاميرا الاستوديو عبر QR</div>
+        </div>
+      </div>
+      <button id="langBtn" class="btn secondary" style="padding:8px 12px;font-size:13px;">EN</button>
+    </header>
+
+    <div class="card">
+      <span id="deviceBadge" class="badge">جاري فحص نوع الجهاز…</span>
+      <h2 id="heroTitle" style="margin:4px 0 0;">1. امسح رمز QR — كاميرا ويب فورية بدون تثبيت</h2>
+      <p id="heroDesc" class="muted" style="margin:0;">
+        امسح رمز QR من تطبيق الماك بكاميرا هاتفك، أو أدخل رمز الجلسة هنا لفتح البث المباشر عبر WebRTC فوراً.
+      </p>
+      <div class="row">
+        <input id="tokenInput" placeholder="أدخل رمز الجلسة (Session Token)…" />
+        <button id="openPairBtn" class="btn green" style="flex:1;">فتح صفحة البث الفوري</button>
+      </div>
+      <button id="installPwaBtn" class="btn secondary hidden">تثبيت تطبيق الويب (PWA) على الشاشة الرئيسية</button>
+    </div>
+
+    <div id="androidCard" class="card">
+      <h3 id="androidTitle" style="margin:0;">2. تطبيق Android الاحترافي (SRT 4K + HEVC)</h3>
+      <p id="androidDesc" class="muted" style="margin:0;">
+        لجلسات البث الطويلة بدقة 4K وHEVC وبث منخفض التأخير، استخدم تطبيق Android الأصلي أو ثبّت نسخة الويب أعلاه دون أي تحميل.
+      </p>
+      <div class="row">
+        <a id="apkBtn" class="btn" href="https://github.com/alhamodi/obs-4k-cam/releases/latest" target="_blank" rel="noopener">
+          تنزيل OBS-4K-Cam-Android.apk (GitHub Releases)
+        </a>
+      </div>
+    </div>
+
+    <div id="iosCard" class="card">
+      <h3 id="iosTitle" style="margin:0;">3. iPhone / iPad (Safari PWA أو تطبيق iOS الأصلي)</h3>
+      <p id="iosDesc" class="muted" style="margin:0;">
+        يعمل البث الفوري مباشرة داخل Safari عبر WebRTC دون الحاجة لأي تطبيق، كما يتوفر مسار Xcode / TestFlight للمستخدمين المحترفين عبر SRT.
+      </p>
+      <div class="row">
+        <a class="btn secondary" href="https://github.com/alhamodi/obs-4k-cam/releases/latest" target="_blank" rel="noopener">
+          صفحة الإصدارات ودليل iOS (GitHub Releases)
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let ar = true;
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
+    const isAndroid = /Android/i.test(ua);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    let deferredPrompt = null;
+    const installBtn = document.getElementById('installPwaBtn');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      installBtn.classList.remove('hidden');
+    });
+    installBtn.addEventListener('click', async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      installBtn.classList.add('hidden');
+    });
+
+    document.getElementById('openPairBtn').addEventListener('click', () => {
+      const tok = document.getElementById('tokenInput').value.trim();
+      if (!tok) return;
+      const base = location.pathname.endsWith('/') ? location.pathname : location.pathname.replace(/index\.html$/, '');
+      location.href = `${base}pair/?token=${encodeURIComponent(tok)}`;
+    });
+
+    function renderLang() {
+      document.documentElement.lang = ar ? 'ar' : 'en';
+      document.documentElement.dir = ar ? 'rtl' : 'ltr';
+      document.getElementById('langBtn').textContent = ar ? 'EN' : 'عربي';
+      document.getElementById('subTitle').textContent = ar
+        ? 'ربط أي هاتف بكاميرا الاستوديو عبر QR'
+        : 'Universal Phone Camera to OBS via QR';
+      const badge = isIOS ? (ar ? 'تم اكتشاف جهاز iPhone / iPad' : 'iOS Device Detected')
+        : isAndroid ? (ar ? 'تم اكتشاف هاتف Android' : 'Android Device Detected')
+        : (ar ? 'متصفح سطح مكتب' : 'Desktop Browser');
+      document.getElementById('deviceBadge').textContent = badge;
+      document.getElementById('heroTitle').textContent = ar
+        ? '1. امسح رمز QR — كاميرا ويب فورية بدون تثبيت'
+        : '1. Scan QR — Instant Web Camera (No Install)';
+      document.getElementById('heroDesc').textContent = ar
+        ? 'امسح رمز QR من تطبيق الماك بكاميرا هاتفك، أو أدخل رمز الجلسة لبدء البث عبر WebRTC مباشرة.'
+        : 'Scan the QR from Mac Studio with your phone camera, or enter a session token for instant WebRTC streaming.';
+      document.getElementById('openPairBtn').textContent = ar ? 'فتح صفحة البث الفوري' : 'Open Instant Camera';
+      document.getElementById('androidTitle').textContent = ar ? '2. تطبيق Android الأصلي (SRT 4K + HEVC)' : '2. Native Android App (SRT 4K + HEVC)';
+      document.getElementById('iosTitle').textContent = ar ? '3. iPhone / iPad (Safari PWA أو TestFlight)' : '3. iPhone / iPad (Safari PWA or TestFlight)';
+
+      // Prioritize platform card order gracefully
+      const aCard = document.getElementById('androidCard');
+      const iCard = document.getElementById('iosCard');
+      if (isIOS && iCard.compareDocumentPosition(aCard) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        // already after or reorder cleanly
+      } else if (isIOS) {
+        aCard.parentNode.insertBefore(iCard, aCard);
+      }
+    }
+
+    document.getElementById('langBtn').addEventListener('click', () => { ar = !ar; renderLang(); });
+    renderLang();
+  </script>
+</body>
+</html>

@@ -15,9 +15,20 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.0</string>
+	<string>3.2.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.obscam.srt4k.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>obs4kcam</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
-	<string>200</string>
+	<string>320</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Used to stream 4K/HD camera video to OBS Studio over local network</string>
 	<key>NSLocalNetworkUsageDescription</key>

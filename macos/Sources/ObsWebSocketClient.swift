@@ -375,6 +375,77 @@ enum ObsWebSocketClient {
         try assertSuccess(resp)
     }
 
+    static func addOrUpdateWebRtcCamera(
+        sceneName: String,
+        inputName: String,
+        receiverUrl: String,
+        width: Int = 1920,
+        height: Int = 1080,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws -> ObsMediaVerification {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+
+        try await ensureScene(task: task, sceneName: sceneName)
+
+        let browserSettings: [String: Any] = [
+            "url": receiverUrl,
+            "width": width,
+            "height": height,
+            "fps": 60,
+            "reroute_audio": true,
+            "shutdown": false,
+            "restart_when_active": false
+        ]
+
+        let checkResp = try await sendRequest(
+            task: task,
+            type: "GetInputSettings",
+            data: ["inputName": inputName],
+            id: "wcheck-1"
+        )
+        let exists = ((checkResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true
+
+        if exists {
+            let upd = try await sendRequest(
+                task: task,
+                type: "SetInputSettings",
+                data: [
+                    "inputName": inputName,
+                    "inputSettings": browserSettings,
+                    "overlay": true
+                ],
+                id: "wupd-1"
+            )
+            try assertSuccess(upd)
+            try await ensureSceneItemAttachedAndEnabled(task: task, sceneName: sceneName, sourceName: inputName)
+        } else {
+            let crt = try await sendRequest(
+                task: task,
+                type: "CreateInput",
+                data: [
+                    "sceneName": sceneName,
+                    "inputName": inputName,
+                    "inputKind": "browser_source",
+                    "inputSettings": browserSettings,
+                    "sceneItemEnabled": true
+                ],
+                id: "wcrt-1"
+            )
+            try assertSuccess(crt)
+        }
+
+        return try await verifyCameraSourceInternal(
+            task: task,
+            sceneName: sceneName,
+            inputName: inputName
+        )
+    }
+
     private static func ensureSceneItemAttachedAndEnabled(
         task: URLSessionWebSocketTask,
         sceneName: String,

@@ -286,3 +286,64 @@ object StreamConfigValidator {
     return list
   }
 }
+
+data class QrPairingPayload(
+  val host: String?,
+  val port: Int?,
+  val cameraName: String?,
+  val token: String?,
+  val signalBaseUrl: String?
+)
+
+object QrPairingParser {
+  fun parse(raw: String): QrPairingPayload? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    val params = parseQuery(uri.rawQuery)
+
+    if (scheme == "obs4kcam") {
+      val host = params["host"]?.takeIf { it.isNotBlank() }
+      val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
+      val name = params["name"]?.takeIf { it.isNotBlank() }
+      val token = params["token"]?.takeIf { it.isNotBlank() }
+      val signal = params["signal"]?.takeIf { it.isNotBlank() }
+      if (host == null && token == null && port == null) return null
+      return QrPairingPayload(host, port, name, token, signal)
+    }
+
+    if (scheme == "https" || scheme == "http") {
+      var token = params["token"]?.takeIf { it.isNotBlank() }
+      if (token == null) {
+        val segs = (uri.path ?: "").split('/').filter { it.isNotBlank() }
+        val pairIdx = segs.indexOf("pair")
+        if (pairIdx >= 0 && pairIdx + 1 < segs.size) {
+          token = segs[pairIdx + 1]
+        }
+      }
+      val host = params["host"]?.takeIf { it.isNotBlank() }
+      val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
+      val name = params["name"]?.takeIf { it.isNotBlank() }
+      val signal = params["signal"]?.takeIf { it.isNotBlank() }
+      if (token == null && host == null) return null
+      return QrPairingPayload(host, port, name, token, signal)
+    }
+    return null
+  }
+
+  private fun parseQuery(rawQuery: String?): Map<String, String> {
+    if (rawQuery.isNullOrBlank()) return emptyMap()
+    val out = linkedMapOf<String, String>()
+    for (part in rawQuery.split('&')) {
+      if (part.isBlank()) continue
+      val eq = part.indexOf('=')
+      val rawKey = if (eq >= 0) part.substring(0, eq) else part
+      val rawVal = if (eq >= 0) part.substring(eq + 1) else ""
+      val key = java.net.URLDecoder.decode(rawKey, "UTF-8")
+      val valDecoded = java.net.URLDecoder.decode(rawVal, "UTF-8")
+      out[key] = valDecoded
+    }
+    return out
+  }
+}

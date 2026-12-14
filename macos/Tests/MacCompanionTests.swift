@@ -223,6 +223,39 @@ struct MacCompanionTests {
         )
         check(exported.contains("OBS 4K Cam v3.1.0") && exported.contains("CAM 1"), "DiagnosticsExporter formats markdown diagnostic snapshot")
 
+        // 16. v3.2 Universal QR Parser & Strict WebRTC LIVE Gating
+        let parsedDeep = QrPairingUrlParser.parse("obs4kcam://pair?host=192.168.43.1&port=9002&name=iPhoneCam&token=tok123")
+        check(parsedDeep?.host == "192.168.43.1" && parsedDeep?.port == 9002 && parsedDeep?.cameraName == "iPhoneCam" && parsedDeep?.token == "tok123", "Parses obs4kcam:// pairing URI cleanly")
+
+        let parsedHttps = QrPairingUrlParser.parse("https://abc-xyz.trycloudflare.com/pair/TOKEN_999")
+        check(parsedHttps?.token == "TOKEN_999" && parsedHttps?.signalBaseUrl == "https://abc-xyz.trycloudflare.com", "Parses HTTPS QR pairing link cleanly")
+
+        let parsedGhPages = QrPairingUrlParser.parse("https://alhamodi.github.io/obs-4k-cam/pair/?token=TOK_GH&signal=https://t.trycloudflare.com")
+        check(parsedGhPages?.token == "TOK_GH" && parsedGhPages?.signalBaseUrl == "https://t.trycloudflare.com", "Parses GitHub Pages pairing query cleanly")
+
+        let rtcConnecting = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: false, isReceiverRunning: false, lastBytesAt: nil, lastFrameAt: nil,
+            hasError: false, routingMode: .studioRelay, obsVerification: nil,
+            transportType: .webrtc, webrtcFramesDecoded: 0, webrtcLastFrameAt: nil,
+            webrtcPhoneConnected: false, hasActivePairingSession: true, now: now
+        )
+        check(rtcConnecting == .connecting, "WebRTC with QR waiting stays CONNECTING (never LIVE)")
+
+        let rtcLive = CameraLifecycleEngine.evaluateState(
+            hasRecentHeartbeat: false, isReceiverRunning: false, lastBytesAt: nil, lastFrameAt: nil,
+            hasError: false, routingMode: .studioRelay, obsVerification: nil,
+            transportType: .webrtc, webrtcFramesDecoded: 45, webrtcLastFrameAt: now,
+            webrtcPhoneConnected: true, hasActivePairingSession: true, now: now
+        )
+        check(rtcLive == .live, "WebRTC transitions to LIVE only when real decoded frames arrive")
+
+        let rtcSlot = CameraSlot(
+            id: "cam-2", slotNumber: 2, customName: "PhoneWeb", srtPort: 9002, latencyMs: 50,
+            assignedDeviceId: nil, device: nil, tally: .none, audio: AudioChannelState(),
+            telemetryHistory: [], previewMode: .obsLiveFrame, streamUrlOverride: nil, transportType: .webrtc
+        )
+        check(rtcSlot.obsInputName == "OBS 4K Cam WebRTC 2 - PhoneWeb", "WebRTC OBS input name isolated from SRT sources")
+
         if failures > 0 {
             fputs("MacCompanionTests FAILED with \(failures) failure(s)\n", stderr)
             exit(1)

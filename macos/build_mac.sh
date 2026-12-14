@@ -2,13 +2,16 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$ROOT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build"
 APP_DIR="$BUILD_DIR/OBS 4K Cam.app"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
 TEST_BIN="$BUILD_DIR/MacCompanionTests"
 DMG_STAGE="$BUILD_DIR/dmg_stage"
-DMG_PATH="$BUILD_DIR/OBS-4K-Cam-v3.1.0-macOS.dmg"
+DMG_PRIMARY="$BUILD_DIR/OBS-4K-Cam-macOS.dmg"
+DMG_VERSIONED="$BUILD_DIR/OBS-4K-Cam-v3.2.0-macOS.dmg"
 
 mkdir -p "$BUILD_DIR"
 
@@ -43,10 +46,11 @@ swiftc -O -parse-as-library \
   -o "$TEST_BIN"
 "$TEST_BIN"
 
-echo "==> Building OBS 4K Cam.app (v3.1.0 Broadcast Studio)..."
+echo "==> Building OBS 4K Cam.app (v3.2.0 Universal Connect)..."
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ROOT_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"
+cp -R "$REPO_DIR/web" "$RESOURCES_DIR/web"
 
 swiftc -O -parse-as-library \
   -target arm64-apple-macos13.0 \
@@ -59,6 +63,7 @@ swiftc -O -parse-as-library \
   -framework Security \
   -framework SystemExtensions \
   -framework UniformTypeIdentifiers \
+  -framework WebKit \
   "$ROOT_DIR/Sources/KeychainStore.swift" \
   "$ROOT_DIR/Sources/CoreLogic.swift" \
   "$ROOT_DIR/Sources/CameraRegistry.swift" \
@@ -67,6 +72,8 @@ swiftc -O -parse-as-library \
   "$ROOT_DIR/VirtualCameraExtension/SharedFrameBridge.swift" \
   "$ROOT_DIR/VirtualCameraExtension/ExtensionManager.swift" \
   "$ROOT_DIR/Sources/SrtVideoPreviewEngine.swift" \
+  "$ROOT_DIR/Sources/UniversalPairingManager.swift" \
+  "$ROOT_DIR/Sources/WebRtcPreviewView.swift" \
   "$ROOT_DIR/Sources/DesignSystem.swift" \
   "$ROOT_DIR/Sources/StudioNavigationViews.swift" \
   "$ROOT_DIR/Sources/ObsCamMacApp.swift" \
@@ -77,13 +84,14 @@ codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "==> Packaging DMG..."
-rm -rf "$DMG_STAGE" "$DMG_PATH"
+rm -rf "$DMG_STAGE" "$DMG_PRIMARY" "$DMG_VERSIONED"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "OBS 4K Cam v3.1.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+hdiutil create -volname "OBS 4K Cam v3.2.0" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PRIMARY"
 rm -rf "$DMG_STAGE"
+cp "$DMG_PRIMARY" "$DMG_VERSIONED"
 
-(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-v3.1.0-macOS.dmg" > "SHA256SUMS.txt")
+(cd "$BUILD_DIR" && shasum -a 256 "OBS-4K-Cam-macOS.dmg" "OBS-4K-Cam-v3.2.0-macOS.dmg" > "SHA256SUMS.txt")
 echo "Built & verified: $APP_DIR"
-echo "DMG ready: $DMG_PATH"
+echo "DMG ready: $DMG_PRIMARY"

@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showProCamera = false
     @State private var showHistory = false
     @State private var showHelp = false
+    @State private var showQrScanner = false
     @State private var showImportAlert = false
     @State private var importJsonText = ""
     @State private var isDimmed = false
@@ -114,6 +115,17 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showHelp) {
             helpSheet
+        }
+        .sheet(isPresented: $showQrScanner) {
+            QrScannerView(isArabic: manager.isArabic) { scanned in
+                if !manager.applyPairingUrl(scanned) {
+                    manager.statusMessage = manager.isArabic ? "رمز QR غير صالح لهذا الاستوديو" : "Invalid OBS 4K Cam QR code"
+                    manager.isError = true
+                }
+            }
+        }
+        .onOpenURL { url in
+            _ = manager.applyPairingUrl(url.absoluteString)
         }
         .alert(manager.isArabic ? "استيراد ملفات JSON" : "Import Profiles JSON", isPresented: $showImportAlert) {
             TextField("JSON", text: $importJsonText)
@@ -212,6 +224,10 @@ struct ContentView: View {
     private var controlRail: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 10) {
+                circleIconButton("qrcode.viewfinder") {
+                    showQrScanner = true
+                }
+
                 circleIconButton("magnifyingglass") {
                     Task { await manager.discoverObs(autoStart: false) }
                 }

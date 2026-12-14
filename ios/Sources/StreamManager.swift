@@ -546,7 +546,34 @@ final class StreamManager: ObservableObject {
         await mixer.setAudioMixerSettings(settings)
     }
 
-    // MARK: - Discovery & Diagnostics
+    // MARK: - QR Pairing & Discovery
+
+    @discardableResult
+    func applyPairingUrl(_ raw: String) -> Bool {
+        guard let parsed = QrPairingParser.parse(raw) else { return false }
+        isError = false
+        if let host = parsed.host, !host.isEmpty {
+            activeProfile.hostIp = host
+        }
+        if let port = parsed.port {
+            activeProfile.port = port
+        }
+        if let name = parsed.cameraName, !name.isEmpty {
+            cameraOperatorName = name
+        }
+        saveActiveProfileChanges()
+        if !activeProfile.hostIp.isEmpty {
+            statusMessage = isArabic
+                ? "تم الربط عبر QR: \(cameraOperatorName) (\(activeProfile.hostIp):\(activeProfile.port))"
+                : "QR Paired: \(cameraOperatorName) (\(activeProfile.hostIp):\(activeProfile.port))"
+        } else {
+            statusMessage = isArabic
+                ? "تم مسح رمز QR — جاري البحث عن الماك…"
+                : "QR scanned — discovering Mac…"
+            Task { await discoverObs(autoStart: false) }
+        }
+        return true
+    }
 
     func discoverObs(autoStart: Bool) async {
         isError = false

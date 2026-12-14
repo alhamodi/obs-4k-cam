@@ -194,3 +194,48 @@ enum StreamConfigValidator {
         return components.url
     }
 }
+
+struct QrPairingPayload: Equatable, Sendable {
+    let host: String?
+    let port: Int?
+    let cameraName: String?
+    let token: String?
+    let signalBaseUrl: String?
+}
+
+enum QrPairingParser {
+    static func parse(_ raw: String) -> QrPairingPayload? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let comps = URLComponents(string: trimmed) else { return nil }
+        let items = Dictionary(
+            (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let scheme = comps.scheme?.lowercased()
+        if scheme == "obs4kcam" {
+            let host = items["host"].flatMap { $0.isEmpty ? nil : $0 }
+            let port = items["port"].flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
+            let name = items["name"].flatMap { $0.isEmpty ? nil : $0 }
+            let token = items["token"].flatMap { $0.isEmpty ? nil : $0 }
+            let signal = items["signal"].flatMap { $0.isEmpty ? nil : $0 }
+            guard host != nil || port != nil || token != nil else { return nil }
+            return QrPairingPayload(host: host, port: port, cameraName: name, token: token, signalBaseUrl: signal)
+        }
+        if scheme == "https" || scheme == "http" {
+            var token = items["token"].flatMap { $0.isEmpty ? nil : $0 }
+            if token == nil {
+                let segs = comps.path.split(separator: "/").map(String.init)
+                if let pairIdx = segs.firstIndex(of: "pair"), pairIdx + 1 < segs.count {
+                    token = segs[pairIdx + 1]
+                }
+            }
+            let host = items["host"].flatMap { $0.isEmpty ? nil : $0 }
+            let port = items["port"].flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
+            let name = items["name"].flatMap { $0.isEmpty ? nil : $0 }
+            let signal = items["signal"].flatMap { $0.isEmpty ? nil : $0 }
+            guard token != nil || host != nil else { return nil }
+            return QrPairingPayload(host: host, port: port, cameraName: name, token: token, signalBaseUrl: signal)
+        }
+        return nil
+    }
+}

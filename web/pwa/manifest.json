@@ -1,0 +1,19 @@
+{
+  "name": "OBS 4K Cam — Instant Studio Camera",
+  "short_name": "OBS 4K Cam",
+  "description": "Scan QR and stream live 4K / 1080p camera video directly into OBS Studio.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0e1117",
+  "theme_color": "#0e1117",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

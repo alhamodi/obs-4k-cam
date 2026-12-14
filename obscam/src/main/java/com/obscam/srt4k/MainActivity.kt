@@ -52,6 +52,7 @@ import com.obscam.srt4k.model.AppLanguage
 import com.obscam.srt4k.model.CodecChoice
 import com.obscam.srt4k.model.ConnectionQuality
 import com.obscam.srt4k.model.DeviceCapabilities
+import com.obscam.srt4k.model.QrPairingParser
 import com.obscam.srt4k.model.ResolutionTier
 import com.obscam.srt4k.model.StreamConfigValidator
 import com.obscam.srt4k.model.StreamProfile
@@ -222,9 +223,15 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     requestNeededPermissions()
 
-    if (activeProfile.hostIp.isBlank()) {
+    if (!handlePairingIntent(intent) && activeProfile.hostIp.isBlank()) {
       runAutoDiscovery(autoStart = false)
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handlePairingIntent(intent)
   }
 
   private fun applySavedPreferences() {
@@ -415,6 +422,10 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     btnDiscover.setOnClickListener {
       runAutoDiscovery(autoStart = false)
+    }
+    btnDiscover.setOnLongClickListener {
+      showPairLinkDialog()
+      true
     }
 
     btnSwitchCam.setOnClickListener {
@@ -1410,6 +1421,53 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
           Toast.makeText(this, "Imported $count profile(s)", Toast.LENGTH_SHORT).show()
         } else {
           Toast.makeText(this, "Invalid JSON format", Toast.LENGTH_SHORT).show()
+        }
+      }
+      .setNegativeButton(R.string.btn_close, null)
+      .show()
+  }
+
+  private fun handlePairingIntent(intent: Intent?): Boolean {
+    val rawUrl = intent?.data?.toString() ?: return false
+    return applyPairingUrl(rawUrl)
+  }
+
+  private fun applyPairingUrl(rawUrl: String): Boolean {
+    val parsed = QrPairingParser.parse(rawUrl) ?: return false
+    val nextHost = parsed.host?.takeIf { it.isNotBlank() } ?: activeProfile.hostIp
+    val nextPort = parsed.port ?: activeProfile.port
+    val nextName = parsed.cameraName?.takeIf { it.isNotBlank() } ?: activeProfile.name
+    activeProfile = activeProfile.copy(
+      name = nextName,
+      hostIp = nextHost,
+      port = nextPort
+    )
+    repo.upsertProfile(activeProfile)
+    loadProfileIntoUi(activeProfile)
+    editHostIp.setText(activeProfile.hostIp)
+    editPort.setText(activeProfile.port.toString())
+    if (nextHost.isNotBlank()) {
+      updateStatus(StatusTone.IDLE, getString(R.string.status_found_obs, nextName, "$nextHost:$nextPort"))
+      Toast.makeText(this, "QR paired: $nextName ($nextHost:$nextPort)", Toast.LENGTH_LONG).show()
+    } else {
+      Toast.makeText(this, "QR token detected ($nextPort) — discovering Mac IP...", Toast.LENGTH_SHORT).show()
+      runAutoDiscovery(autoStart = false)
+    }
+    return true
+  }
+
+  private fun showPairLinkDialog() {
+    val input = EditText(this).apply {
+      hint = "obs4kcam://pair?host=192.168.x.x&port=9000 or https://..."
+      minLines = 2
+    }
+    AlertDialog.Builder(this)
+      .setTitle("QR / Universal Connect Link")
+      .setView(input)
+      .setPositiveButton(R.string.btn_save) { _, _ ->
+        val raw = input.text?.toString().orEmpty()
+        if (!applyPairingUrl(raw)) {
+          Toast.makeText(this, "Invalid obs4kcam:// or pairing link", Toast.LENGTH_SHORT).show()
         }
       }
       .setNegativeButton(R.string.btn_close, null)

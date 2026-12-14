@@ -65,10 +65,30 @@ enum CameraLifecycleEngine {
         routingMode: ObsRoutingMode,
         obsVerification: ObsMediaVerification?,
         previouslyConnected: Bool = false,
+        transportType: CameraTransportType = .srt,
+        webrtcFramesDecoded: Int = 0,
+        webrtcLastFrameAt: Date? = nil,
+        webrtcPhoneConnected: Bool = false,
+        hasActivePairingSession: Bool = false,
         now: Date = Date()
     ) -> CameraConnectionState {
         if hasError {
             return .error
+        }
+        if transportType == .webrtc {
+            if let wf = webrtcLastFrameAt, webrtcFramesDecoded > 0, now.timeIntervalSince(wf) < 3.0 {
+                return .live
+            }
+            if let wf = webrtcLastFrameAt, now.timeIntervalSince(wf) >= 3.0 {
+                return .reconnecting
+            }
+            if webrtcPhoneConnected {
+                return .decoding
+            }
+            if hasActivePairingSession {
+                return .connecting
+            }
+            return .disconnected
         }
         if routingMode == .directObs, let v = obsVerification, v.isHealthyPlaying {
             return .live
@@ -152,6 +172,92 @@ enum DiagnosticsExporter {
             lines.append("- [\(ev.category)] \(ev.message)")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+enum CameraTransportType: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case srt = "SRT"
+    case webrtc = "WebRTC"
+    var id: String { rawValue }
+}
+
+struct PairingSessionInfo: Identifiable, Hashable, Sendable {
+    var id: String { token }
+    let token: String
+    let slotId: String
+    let slotNumber: Int
+    let cameraName: String
+    let publicPairUrl: String
+    let localPairUrl: String
+    let srtDeepLink: String
+    let receiverStudioUrl: String
+    let receiverObsUrl: String
+    let expiresAt: Date
+    var status: String
+    var phoneConnected: Bool
+    var phoneDeviceName: String?
+    var transport: CameraTransportType
+}
+
+struct WebRtcTelemetry: Hashable, Sendable {
+    let width: Int
+    let height: Int
+    let fps: Int
+    let bitrateKbps: Int
+    let rttMs: Int
+    let packetLoss: Int
+    let framesDecoded: Int
+    let connectionState: String
+    let lastFrameAt: Date?
+}
+
+enum QrPairingUrlParser {
+    struct ParsedQrPayload: Equatable, Sendable {
+        let host: String?
+        let port: Int?
+        let cameraName: String?
+        let token: String?
+        let signalBaseUrl: String?
+    }
+
+    static func parse(_ raw: String) -> ParsedQrPayload? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let comps = URLComponents(string: trimmed) else { return nil }
+        let items = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        if comps.scheme == "obs4kcam" {
+            return ParsedQrPayload(
+                host: items["host"],
+                port: items["port"].flatMap(Int.init),
+                cameraName: items["name"],
+                token: items["token"],
+                signalBaseUrl: items["signal"]
+            )
+        }
+        if comps.scheme == "srt" {
+            return ParsedQrPayload(
+                host: comps.host,
+                port: comps.port ?? 9000,
+                cameraName: nil,
+                token: nil,
+                signalBaseUrl: nil
+            )
+        }
+        if comps.scheme == "https" || comps.scheme == "http" {
+            let pathParts = comps.path.split(separator: "/").map(String.init)
+            var tok = items["token"]
+            if tok == nil, let pIdx = pathParts.firstIndex(of: "pair"), pIdx + 1 < pathParts.count {
+                tok = pathParts[pIdx + 1]
+            }
+            let base = "\(comps.scheme!)://\(comps.host ?? "")\(comps.port.map { ":\($0)" } ?? "")"
+            return ParsedQrPayload(
+                host: comps.host,
+                port: nil,
+                cameraName: items["name"],
+                token: tok,
+                signalBaseUrl: items["signal"] ?? base
+            )
+        }
+        return nil
     }
 }
 
@@ -384,6 +490,11 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
     var connectionState: CameraConnectionState = .disconnected
     var diagnostics: CameraDiagnostics = CameraDiagnostics()
     var obsVerification: ObsMediaVerification? = nil
+    var transportType: CameraTransportType = .srt
+    var activePairingToken: String? = nil
+    var webrtcReceiverUrl: String? = nil
+    var obsBrowserReceiverUrl: String? = nil
+    var webrtcStats: WebRtcTelemetry? = nil
 
     var relayPort: Int {
         SrtUrlBuilder.relayPort(forSrtPort: srtPort)
@@ -394,6 +505,9 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
     }
 
     var obsInputName: String {
+        if transportType == .webrtc {
+            return "OBS 4K Cam WebRTC \(slotNumber) - \(customName)"
+        }
         if slotNumber == 1 && srtPort == 9000 {
             return "OBS 4K Cam (SRT)"
         }
@@ -401,6 +515,9 @@ struct CameraSlot: Identifiable, Hashable, Sendable {
     }
 
     var effectiveObsInputUrl: String {
+        if transportType == .webrtc {
+            return obsBrowserReceiverUrl ?? ""
+        }
         switch routingMode {
         case .studioRelay:
             return SrtUrlBuilder.udpRelayObsUrl(relayPort: relayPort)

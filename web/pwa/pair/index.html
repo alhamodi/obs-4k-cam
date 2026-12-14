@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>OBS 4K Cam — Connect</title>
+  <link rel="manifest" href="../manifest.json" />
+  <meta name="theme-color" content="#0b0f15" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <div class="topbar">
+      <div>
+        <div id="studioNameText" style="font-size:14px;font-weight:800;">OBS 4K Cam Studio</div>
+        <div id="camMetaText" style="font-size:11px;color:#9ca3af;">CAM 1 • Checking pairing token…</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span id="statusPill" class="pill">IDLE</span>
+        <button id="langToggleBtn" class="ctrl" style="width:auto;padding:5px 9px;font-size:11px;">EN</button>
+      </div>
+    </div>
+
+    <div id="previewBox" class="preview-box">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div id="permissionOverlay" class="overlay-prompt">
+        <div style="font-size:20px;font-weight:800;" id="promptTitle">جاهز لتوصيل الكاميرا</div>
+        <div id="promptDesc" style="font-size:13px;color:#9ca3af;line-height:1.5;">
+          اضغط START CAMERA لطلب إذن الكاميرا والميكروفون والاتصال بالاستوديو فوراً.
+        </div>
+        <div id="netBadge" class="pill ok">HTTPS Ready</div>
+        <a id="nativeAppBtn" class="ctrl hidden" style="text-decoration:none;text-align:center;" href="#">
+          فتح بتطبيق SRT الاحترافي (إذا كان مثبّتاً)
+        </a>
+      </div>
+    </div>
+
+    <div class="controls-card">
+      <div class="stats-line">
+        <span id="telemetryText">0x0 • 0 fps • 0 kbps</span>
+        <span id="ttlText">TTL: --:--</span>
+      </div>
+
+      <div class="grid">
+        <select id="resSelect">
+          <option value="1280x720">720p HD</option>
+          <option value="1920x1080" selected>1080p Full HD</option>
+          <option value="3840x2160">4K UHD (Device Permitting)</option>
+        </select>
+        <select id="fpsSelect">
+          <option value="24">24 fps</option>
+          <option value="30" selected>30 fps</option>
+          <option value="60">60 fps</option>
+        </select>
+        <select id="micSelect">
+          <option value="">Default Microphone</option>
+        </select>
+        <div style="display:flex;gap:6px;">
+          <button id="switchCamBtn" class="ctrl" disabled>تبديل الكاميرا</button>
+          <button id="muteBtn" class="ctrl" disabled>كتم الصوت</button>
+          <button id="torchBtn" class="ctrl hidden">فلاش</button>
+        </div>
+      </div>
+
+      <button id="startBtn" class="primary" disabled>START CAMERA</button>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
