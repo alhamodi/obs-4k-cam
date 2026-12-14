@@ -1,38 +1,124 @@
-# OBS 4K Cam (v2.0.0)
+# OBS 4K Cam (v4.0 — Zero-Install Universal Production Studio)
 
-نظام بث احترافي منخفض التأخير يحوّل هواتف **Android** و**iOS** إلى كاميرات **4K HEVC/H.264** مرتبطة مباشرةً مع **OBS Studio** على **macOS** عبر بروتوكول **SRT (Secure Reliable Transport)** عبر الهوتسبوت أو الشبكة المحلية **بدون إنترنت** وبدون علامة مائية.
+استوديو إنتاج وبث احترافي متعدد الكاميرات (**macOS + iOS + Android + PWA**) يتيح تحويل أي هاتف ذكي إلى كاميرا فيديو وصوت مرتبطة مباشرةً مع **OBS Studio** بطريقتين:
+1. **بدون تثبيت أي تطبيق على الجوال (Zero-Install QR → WebRTC):** امسح رمز **QR** بكاميرا الآيفون أو الأندرويد لتُفتح صفحة البث في المتصفح وتبدأ الإرسال فوراً إلى الماك وداخل **OBS Studio** عبر خادم الإشارات السحابي الدائم **HTTPS/WSS**.
+2. **مسار البث الأصلي الاحترافي 4K (Native SRT):** تطبيقات **Android** و**iOS** الأصلية للبث منخفض التأخير عبر **SRT (Secure Reliable Transport)** حتى دقة **4K HEVC/H.264** عبر الشبكة المحلية أو الهوتسبوت بدون إنترنت.
 
 ---
 
-## المميزات الرئيسية (v2.0.0)
+## المميزات الرئيسية (v4.0)
 
-- **دقة تصل إلى 4K و60fps (وفق قدرات العتاد الفعلية):** فحص حقيقي لحساس الكاميرا ومشفّر الفيديو العتادي (`MediaCodecList` على Android و`AVCaptureDevice.formats` على iOS) قبل إتاحة خيارات 4K أو 60fps.
-- **بث SRT احترافي مع تشفير اختياري:** دعم HEVC (H.265) وH.264، زمن تأخير قابل للضبط (`50–500 ms`)، دعم `Passphrase` محمي بـ `AndroidKeyStore` و`Apple Keychain`، ودعم وضع `Caller` و`Listener` على iOS.
-- **اكتشاف تلقائي في أقل من ثانية:** بث UDP `9001` من الجوال يرد عليه تطبيق الماك فوراً، مع مسح احتياطي لمنفذ OBS WebSocket (`4455`).
-- **تحكم كامل بالكاميرا:** أمامية/خلفية، وضع أفقي وعمودي، Exposure EV + AE Lock، White Balance + AWB Lock، Tap-to-Focus + Focus Lock، Zoom Slider + Pinch، التثبيت الرقمي EIS، والفلاش.
-- **لوحة Telemetry حية:** جودة الاتصال بالألوان، المدة، Bitrate الفعلي، FPS الفعلي، RTT، فقدان الحزم، الإطارات المتأخرة، عدد مرات إعادة الاتصال، حالة الصوت، ونسبة البطارية والحرارة.
-- **ملفات تعريف، تشخيص، وأمان:** حفظ Profiles متعددة، قوالب OBS جاهزة، تصدير/استيراد JSON خالٍ من الأسرار، اختبار اتصال مسبق، اختبار مستوى الميكروفون الفعلي، سجل الجلسات، ودعم العربية (RTL) والإنجليزية (LTR) والوضع الداكن والفاتح.
-- **بناء سحابي متكامل:** GitHub Actions ينتج APK وAAB (Android)، و`.app` و`.dmg` (macOS)، وIPA غير موقع (iOS) مع توثيق حالة التوقيع وإصدار تلقائي عند دفع وسم `v*`.
+- **إقران فوري عبر QR Code (Zero-Install WebRTC):**
+  - إنشاء جلسة إقران مؤمنة برمز **192-bit** من زر **`+ إضافة كاميرا QR`** في الماك.
+  - واجهة جوال سريعة بالمتصفح (iOS Safari / Android Chrome) تدعم التبديل بين الأمامية والخلفية، اختيار الدقة (`720p / 1080p / 4K` وفق عتاد المتصفح)، معدل الإطارات، التحكم بمستوى الصوت (`Gain 0%–200%`)، الفلاش، وإبقاء الشاشة نشطة (`Wake Lock`).
+  - قفل الجلسة بهوية الجهاز (`boundDeviceId`) ومنع إعادة استخدام الرمز المسروق، مع إلغاء فوري من الماك.
+- **تكامل مباشر ومُتحقق منه مع OBS Studio WebSocket v5:**
+  - مصادقة آمنة (`SHA-256 + Base64`) وحفظ كلمة المرور داخل **macOS Keychain** مع **اختبار الاتصال قبل الحفظ**.
+  - إنشاء ومزامنة مصادر **`CAM 1 — Wireless Camera`**، **`CAM 2`**، إلخ تلقائياً داخل OBS بدون تكرار، مع ضبط الأبعاد تلقائياً (`OBS_BOUNDS_SCALE_INNER`) ومزامنة الصوت.
+  - عرض المشاهد والمصادر الحية الفعلية من OBS مع شريط حالة ملون (متصل / جاري الاتصال / خطأ مصادقة / غير متصل).
+- **لوحة إخراج استوديو احترافية على macOS (Multi-Camera Studio):**
+  - مراقبا **PREVIEW** و**PROGRAM • ON AIR**، وشبكة **Multiview** مرنة (`2 / 4 / 6 / 8 / Solo`)، وخلاط صوت مرتبط بـ OBS، ومؤشرات جودة الاتصال والنظام الحقيقية، مع دعم العربية (**RTL**) والإنجليزية (**LTR**) والوضع الداكن والفاتح.
+- **مسار Native SRT عالي الجودة (Android / iOS):**
+  - دعم `H.264` و`HEVC` بالعتاد، اكتشاف تلقائي عبر `UDP 9001`، تحكم يدوي بالتركيز والتعريض وتوازن اللون الأبيض والتكبير، وحماية `Passphrase` في `AndroidKeyStore` / `Apple Keychain`.
+
+---
+
+## تعليمات الاستخدام خطوة بخطوة
+
+### الخطوة 1: تثبيت تطبيق OBS 4K Cam
+نزّل آخر نسخة من صفحة الإصدارات:
+- **GitHub Release v4.0.0:** https://github.com/alhamodi/obs-4k-cam/releases/tag/v4.0.0
+- **macOS:** حمّل `OBS-4K-Cam-macOS.dmg` وافتحه واسحب التطبيق إلى `Applications` (التطبيق موقّع بـ Ad-hoc؛ عند أول تشغيل قد يلزم فتحه بزر الفأرة الأيمن ← **Open**).
+- **Android (اختياري لمسار 4K SRT):** حمّل `OBS-4K-Cam-Android.apk` وثبّته مباشرة.
+- **iOS:** لا يتطلب تثبيت تطبيق لمسار الكاميرا الفوري عبر **Safari PWA** عند مسح الـ QR.
+
+---
+
+### الخطوة 2: إعداد وربط OBS Studio على الماك
+1. افتح برنامج **OBS Studio** على جهاز الماك.
+2. من القائمة العلوية اختر:  
+   **Tools** ← **WebSocket Server Settings** (أو **الأدوات** ← **إعدادات خادم WebSocket**).
+3. فعّل خيار **Enable WebSocket server** وتأكد أن المنفذ (**Server Port**) هو **`4455`**.
+4. إذا كانت المصادقة مفعلة (**Enable Authentication**)، اضغط **Show Connect Info** وانسخ **Server Password**.
+5. افتح تطبيق **OBS 4K Cam** على الماك، واختر من القائمة الجانبية تبويب **تحكم OBS** (`OBS Control`):
+   - تأكد أن المنفذ مضبوط على **`4455`**.
+   - ألصق كلمة المرور في حقل **كلمة مرور OBS WebSocket**.
+   - اضغط **اختبار وحفظ في Keychain** (`Test & Save Keychain`) ← سيتحول مؤشر OBS في الأعلى إلى **الأخضر (متصل)** وتظهر قائمة مشاهدك ومصادرك الفعلية من OBS.
+
+---
+
+### الخطوة 3: إعداد الخادم السحابي (Cloud Signaling)
+التطبيق مهيأ افتراضياً للعمل مع خادم الإشارات الدائم على Railway:
+- **Cloud URL:** `https://obs4k-signaling-production.up.railway.app`
+
+لتفعيل توليد رموز QR عبر السحابة:
+1. في تطبيق الماك، افتح تبويب **الإعدادات** (`Settings`) ← قسم **Cloud Signaling**.
+2. تأكد من وجود الرابط `https://obs4k-signaling-production.up.railway.app`.
+3. أدخل رمز الإدارة `STUDIO_ADMIN_TOKEN` الخاص بخدمتك على **Railway** (تحت `obs-4k-cam` ← `obs4k-signaling` ← **Variables**) ثم احفظه ليُخزَّن بأمان في **macOS Keychain**.
+
+> **ملاحظة اختيارية للشبكات الخارجية (`4G / 5G`):** على نفس شبكة الواي فاي يعمل الاتصال مباشرة عبر **STUN**. إذا أردت البث من جوال على بيانات `4G/5G` إلى ماك على شبكة مختلفة بـ Symmetric NAT، أضف متغيري `TURN_URLS` و`TURN_SHARED_SECRET` في إعدادات **Variables** على Railway.
+
+---
+
+### الخطوة 4: توصيل كاميرا الجوال بمسح QR (Zero-Install)
+1. من الشريط العلوي في **OBS 4K Cam** على الماك اضغط **`+ إضافة كاميرا QR`** (`+ ADD CAMERA`).
+2. سيُنشئ التطبيق جلسة مؤمنة ويظهر رمز **QR**.
+3. افتح كاميرا جوالك (**iPhone** أو **Android**) وامسح الرمز لفتح صفحة البث في المتصفح تلقائياً.
+4. وافق على إذن **الكاميرا** و**الميكروفون**.
+5. اضغط **START CAMERA**.
+6. اختر الكاميرا (أمامية/خلفية) والدقة ومعدل الإطارات ومستوى الصوت — سيصل الفيديو والصوت إلى شاشة المعاينة في الماك، ويمكنك مزامنته مباشرة كمصدر داخل **OBS Studio** باسم **`CAM 1 — Wireless Camera`** وتكرار نفس الخطوة لكاميرات إضافية.
+
+---
+
+### الخطوة 5: البث المحلي بدقة 4K عبر SRT (بدون إنترنت)
+عند الحاجة لأعلى جودة ممكنة (`4K`) أو في المواقع التي لا يتوفر فيها إنترنت:
+1. اربط الماك والهاتف على نفس شبكة الواي فاي أو نقطة الاتصال (**Hotspot**).
+2. افتح تطبيق **OBS 4K Cam** على الهاتف واختر الدقة ومعدل الإطارات.
+3. سيكتشف تطبيق الماك الهاتف تلقائياً عبر المنفذ `UDP 9001` ويمكنك إضافته كمصدر **SRT (`ffmpeg_source`)** أو عبر **Direct OBS** داخل مشهد `SRT` بضغطة زر.
+
+---
+
+## روابط التنزيل المباشرة (Release v4.0.0)
+
+- **صفحة الإصدار الكاملة:** https://github.com/alhamodi/obs-4k-cam/releases/tag/v4.0.0
+- **تطبيق macOS (`.dmg`):** https://github.com/alhamodi/obs-4k-cam/releases/download/v4.0.0/OBS-4K-Cam-macOS.dmg
+- **تطبيق Android (`.apk` للتثبيت المباشر):** https://github.com/alhamodi/obs-4k-cam/releases/download/v4.0.0/OBS-4K-Cam-Android.apk
+- **حزمة Android لمتجر Play (`.aab`):** https://github.com/alhamodi/obs-4k-cam/releases/download/v4.0.0/OBS-4K-Cam-Android.aab
+- **بصمات التحقق (`SHA256SUMS.txt`):** https://github.com/alhamodi/obs-4k-cam/releases/download/v4.0.0/SHA256SUMS.txt
 
 ---
 
 ## هيكل المستودع
 
-- `obscam/` — تطبيق Android الأصلي (Kotlin + `RootEncoder 2.8.2`، `targetSdk 35`)
-- `ios/` — تطبيق iOS الأصلي (SwiftUI + `HaishinKit 2.3.3` / `SRTHaishinKit`)
-- `macos/` — تطبيق الماك المستقبل (`UDP 9001` + `OBS WebSocket v5` + `Keychain` + `.dmg`)
-- `.github/workflows/build-all.yml` — خط أنابيب CI/CD متعدد المنصات
+- `macos/` — تطبيق الاستوديو الرئيسي على macOS (`SwiftUI`, `OBS WebSocket v5`, `Keychain`, `build_mac.sh`)
+- `web/server/` — خادم الإشارات السحابي والمحلي (`signaling_server.py`, `test_signaling.py`)
+- `web/pwa/` — تطبيق المتصفح الفوري للجوال والمستقبِل (`pair/`, `receiver.html`, `sw.js`, `manifest.json`)
+- `deploy/` — ملفات النشر السحابي (`Dockerfile`, `railway.json`, `fly.toml`, `render.yaml`, `coturn/`)
+- `obscam/` — تطبيق Android الأصلي (`Kotlin + RootEncoder`) للبث بـ SRT حتى 4K
+- `ios/` — تطبيق iOS الأصلي (`SwiftUI + HaishinKit`) للبث بـ SRT حتى 4K
+- `.github/workflows/` — خطوط البناء والتوزيع والاختبار التلقائي (`build-all.yml`, `testflight-ios.yml`)
 
 ---
 
-## الوثائق
-- [COMPREHENSIVE_PROJECT_AUDIT.md](COMPREHENSIVE_PROJECT_AUDIT.md) — الفحص الهندسي الشامل
-- [OBS_SETUP_GUIDE.md](OBS_SETUP_GUIDE.md) — دليل ربط OBS Studio
-- [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) — تعليمات البناء المحلي والسحابي
-- [QA_TEST_REPORT.md](QA_TEST_REPORT.md) — تقرير الاختبارات وضمان الجودة
-- [CHANGELOG.md](CHANGELOG.md) — سجل التغييرات
-- [RELEASE_NOTES.md](RELEASE_NOTES.md) — ملاحظات الإصدار v2.0.0
-- [ROADMAP.md](ROADMAP.md) — خارطة الطريق
+## الوثائق والتقارير الهندسية
+
+- [V4.0_RELEASE_READINESS.md](V4.0_RELEASE_READINESS.md) — تقييم الجاهزية النهائي والحكم الهندسي
+- [V4.0_ENGINEERING_AND_TEST_REPORT.md](V4.0_ENGINEERING_AND_TEST_REPORT.md) — التقرير الهندسي ونتائج الاختبارات الشاملة
+- [V4.0_OBS_WEBSOCKET_DIAGNOSTICS.md](V4.0_OBS_WEBSOCKET_DIAGNOSTICS.md) — تشخيص وإصلاح اتصال OBS Studio 32.2.2 WebSocket
+- [V4.0_RAILWAY_DEPLOYMENT_REPORT.md](V4.0_RAILWAY_DEPLOYMENT_REPORT.md) — تفاصيل نشر Railway وتفعيل TURN
+- [V4.0_WEBRTC_TEST_REPORT.md](V4.0_WEBRTC_TEST_REPORT.md) — نتائج اختبارات WebRTC عبر المتصفح والسحابة
+- [V4.0_SECURITY_AUDIT.md](V4.0_SECURITY_AUDIT.md) — تدقيق الأمان وإغلاق الثغرات
+- [V4.0_KNOWN_ISSUES.md](V4.0_KNOWN_ISSUES.md) — القيود الحالية والمشكلات المعروفة بشفافية
+- [CLOUD_DEPLOYMENT_GUIDE.md](CLOUD_DEPLOYMENT_GUIDE.md) — دليل الاستضافة السحابية
+- [INSTALLATION_GUIDE.md](INSTALLATION_GUIDE.md) — دليل التثبيت السريع للمستخدمين
+
+---
+
+## القيود الحالية بشفافية
+
+- **الشبكات الخارجية (`4G ↔ Wi-Fi`):** يتطلب تفعيل خادم **TURN** (`TURN_URLS` و`TURN_SHARED_SECRET`) في متغيرات Railway لضمان عبور جدران الحماية الصارمة.
+- **تطبيق iOS عبر TestFlight:** غير موقّع لغياب شهادات Apple Distribution في CI؛ يُنصح باستخدام مسار **Zero-Install PWA** عبر Safari على الآيفون.
+- **اختبار الهواتف الفعلية:** تم التحقق حياً من اتصال WebRTC بالفيديو والصوت عبر Railway بين متصفحي Chrome، ومن تكامل `OBS Studio 32.2.2` الحقيقي على macOS؛ بينما تبقى تجربة الهواتف الحقيقية أمام OBS بانتظار الاستخدام الميداني.
 
 ---
 
