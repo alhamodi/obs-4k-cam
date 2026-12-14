@@ -14,6 +14,13 @@ enum ObsWebSocketError: LocalizedError {
     }
 }
 
+struct ObsAudioInputStatus: Sendable, Hashable {
+    let inputName: String
+    let volumeDb: Double
+    let isMuted: Bool
+    let syncOffsetMs: Int
+}
+
 struct ObsStatusSnapshot: Sendable {
     let obsVersion: String
     let activeScene: String
@@ -35,10 +42,31 @@ struct ObsStatusSnapshot: Sendable {
     }
 }
 
+struct ObsStudioState: Sendable {
+    let snapshot: ObsStatusSnapshot
+    let studioModeEnabled: Bool
+    let scenes: [String]
+    let transitions: [String]
+    let currentTransition: String
+    let transitionDurationMs: Int
+    let streamTimecode: String
+    let recordTimecode: String
+    let audioInputs: [String: ObsAudioInputStatus]
+}
+
 enum ObsWebSocketClient {
     static let defaultInputName = "OBS 4K Cam (SRT)"
 
     static func fetchStatus(wsPort: Int = 4455, password: String = "") async throws -> ObsStatusSnapshot {
+        let state = try await fetchStudioState(trackedInputs: [defaultInputName], wsPort: wsPort, password: password)
+        return state.snapshot
+    }
+
+    static func fetchStudioState(
+        trackedInputs: [String] = [defaultInputName],
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws -> ObsStudioState {
         let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
         defer {
             task.cancel(with: .goingAway, reason: nil)
@@ -48,6 +76,13 @@ enum ObsWebSocketClient {
         let versionResp = try await sendRequest(task: task, type: "GetVersion", data: [:], id: "ver-1")
         let versionData = versionResp["responseData"] as? [String: Any]
         let obsVersion = versionData?["obsVersion"] as? String ?? "-"
+
+        let studioResp = try await sendRequest(task: task, type: "GetStudioModeEnabled", data: [:], id: "studio-1")
+        let studioModeEnabled = ((studioResp["responseData"] as? [String: Any])?["studioModeEnabled"] as? Bool) ?? false
+
+        let sceneListResp = try await sendRequest(task: task, type: "GetSceneList", data: [:], id: "slist-1")
+        let rawScenes = ((sceneListResp["responseData"] as? [String: Any])?["scenes"] as? [[String: Any]]) ?? []
+        let scenes = rawScenes.compactMap { $0["sceneName"] as? String }.reversed().map { $0 }
 
         let sceneResp = try await sendRequest(task: task, type: "GetCurrentProgramScene", data: [:], id: "scene-1")
         let activeScene = (sceneResp["responseData"] as? [String: Any])?["currentProgramSceneName"] as? String ?? "-"
@@ -66,11 +101,23 @@ enum ObsWebSocketClient {
             previewSources = []
         }
 
+        let transListResp = try await sendRequest(task: task, type: "GetSceneTransitionList", data: [:], id: "tlist-1")
+        let transData = transListResp["responseData"] as? [String: Any]
+        let currentTransition = transData?["currentSceneTransitionName"] as? String ?? "Cut"
+        let transitions = ((transData?["transitions"] as? [[String: Any]]) ?? []).compactMap { $0["transitionName"] as? String }
+
+        let curTransResp = try await sendRequest(task: task, type: "GetCurrentSceneTransition", data: [:], id: "tcur-1")
+        let transitionDurationMs = ((curTransResp["responseData"] as? [String: Any])?["transitionDuration"] as? Int) ?? 300
+
         let streamResp = try await sendRequest(task: task, type: "GetStreamStatus", data: [:], id: "stream-1")
-        let isStreaming = ((streamResp["responseData"] as? [String: Any])?["outputActive"] as? Bool) ?? false
+        let streamData = streamResp["responseData"] as? [String: Any]
+        let isStreaming = (streamData?["outputActive"] as? Bool) ?? false
+        let streamTimecode = streamData?["outputTimecode"] as? String ?? "00:00:00"
 
         let recResp = try await sendRequest(task: task, type: "GetRecordStatus", data: [:], id: "rec-1")
-        let isRecording = ((recResp["responseData"] as? [String: Any])?["outputActive"] as? Bool) ?? false
+        let recData = recResp["responseData"] as? [String: Any]
+        let isRecording = (recData?["outputActive"] as? Bool) ?? false
+        let recordTimecode = recData?["outputTimecode"] as? String ?? "00:00:00"
 
         let inputResp = try await sendRequest(
             task: task,
@@ -80,7 +127,27 @@ enum ObsWebSocketClient {
         )
         let srtExists = ((inputResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true
 
-        return ObsStatusSnapshot(
+        var audioInputs: [String: ObsAudioInputStatus] = [:]
+        for (idx, name) in Set(trackedInputs).enumerated() {
+            let volResp = try await sendRequest(task: task, type: "GetInputVolume", data: ["inputName": name], id: "vol-\(idx)")
+            guard ((volResp["requestStatus"] as? [String: Any])?["result"] as? Bool) == true else { continue }
+            let volDb = ((volResp["responseData"] as? [String: Any])?["inputVolumeDb"] as? Double) ?? 0.0
+
+            let muteResp = try await sendRequest(task: task, type: "GetInputMute", data: ["inputName": name], id: "mute-\(idx)")
+            let isMuted = ((muteResp["responseData"] as? [String: Any])?["inputMuted"] as? Bool) ?? false
+
+            let syncResp = try await sendRequest(task: task, type: "GetInputAudioSyncOffset", data: ["inputName": name], id: "sync-\(idx)")
+            let syncNs = ((syncResp["responseData"] as? [String: Any])?["inputAudioSyncOffset"] as? Int) ?? 0
+
+            audioInputs[name] = ObsAudioInputStatus(
+                inputName: name,
+                volumeDb: volDb,
+                isMuted: isMuted,
+                syncOffsetMs: syncNs / 1_000_000
+            )
+        }
+
+        let snapshot = ObsStatusSnapshot(
             obsVersion: obsVersion,
             activeScene: activeScene,
             previewScene: previewScene,
@@ -90,6 +157,48 @@ enum ObsWebSocketClient {
             programEnabledSources: programSources,
             previewEnabledSources: previewSources
         )
+
+        return ObsStudioState(
+            snapshot: snapshot,
+            studioModeEnabled: studioModeEnabled,
+            scenes: scenes.isEmpty ? [activeScene] : scenes,
+            transitions: transitions,
+            currentTransition: currentTransition,
+            transitionDurationMs: transitionDurationMs,
+            streamTimecode: streamTimecode,
+            recordTimecode: recordTimecode,
+            audioInputs: audioInputs
+        )
+    }
+
+    static func createSceneIfNeeded(
+        sceneName: String,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer {
+            task.cancel(with: .goingAway, reason: nil)
+            session.finishTasksAndInvalidate()
+        }
+        try await ensureScene(task: task, sceneName: sceneName)
+    }
+
+    private static func ensureScene(task: URLSessionWebSocketTask, sceneName: String) async throws {
+        let resp = try await sendRequest(
+            task: task,
+            type: "CreateScene",
+            data: ["sceneName": sceneName],
+            id: "cscene-\(UUID().uuidString.prefix(6))"
+        )
+        let status = resp["requestStatus"] as? [String: Any]
+        let ok = (status?["result"] as? Bool) == true
+        let code = (status?["code"] as? Int) ?? 0
+        // 601 == ResourceAlreadyExists in OBS WebSocket v5
+        if !ok && code != 601 {
+            let comment = status?["comment"] as? String ?? "Failed creating scene \(sceneName)"
+            throw ObsWebSocketError.requestFailed(comment)
+        }
     }
 
     static func upsertSrtSource(
@@ -97,7 +206,8 @@ enum ObsWebSocketClient {
         srtPort: Int,
         latencyMs: Int,
         wsPort: Int = 4455,
-        password: String = ""
+        password: String = "",
+        sceneName: String? = nil
     ) async throws -> String {
         let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
         defer {
@@ -105,13 +215,19 @@ enum ObsWebSocketClient {
             session.finishTasksAndInvalidate()
         }
 
-        let sceneResp = try await sendRequest(
-            task: task,
-            type: "GetCurrentProgramScene",
-            data: [:],
-            id: "scene-1"
-        )
-        let sceneName = (sceneResp["responseData"] as? [String: Any])?["currentProgramSceneName"] as? String ?? ""
+        let targetScene: String
+        if let explicitScene = sceneName, !explicitScene.isEmpty {
+            try await ensureScene(task: task, sceneName: explicitScene)
+            targetScene = explicitScene
+        } else {
+            let sceneResp = try await sendRequest(
+                task: task,
+                type: "GetCurrentProgramScene",
+                data: [:],
+                id: "scene-1"
+            )
+            targetScene = (sceneResp["responseData"] as? [String: Any])?["currentProgramSceneName"] as? String ?? ""
+        }
 
         let srtUrl = SrtUrlBuilder.listenerUrl(port: srtPort, latencyMs: latencyMs)
         let inputSettings: [String: Any] = [
@@ -146,14 +262,14 @@ enum ObsWebSocketClient {
             try assertSuccess(updateResp)
             return "تم تحديث المصدر \"\(inputName)\" (Port \(srtPort))"
         } else {
-            guard !sceneName.isEmpty else {
+            guard !targetScene.isEmpty else {
                 throw ObsWebSocketError.requestFailed("لم يتم العثور على مشهد نشط في OBS")
             }
             let createResp = try await sendRequest(
                 task: task,
                 type: "CreateInput",
                 data: [
-                    "sceneName": sceneName,
+                    "sceneName": targetScene,
                     "inputName": inputName,
                     "inputKind": "ffmpeg_source",
                     "inputSettings": inputSettings,
@@ -162,8 +278,84 @@ enum ObsWebSocketClient {
                 id: "create-1"
             )
             try assertSuccess(createResp)
-            return "تمت إضافة \"\(inputName)\" إلى مشهد \"\(sceneName)\" (Port \(srtPort))"
+            return "تمت إضافة \"\(inputName)\" إلى مشهد \"\(targetScene)\" (Port \(srtPort))"
         }
+    }
+
+    static func setStudioModeEnabled(_ enabled: Bool, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let resp = try await sendRequest(task: task, type: "SetStudioModeEnabled", data: ["studioModeEnabled": enabled], id: "stmode-1")
+        try assertSuccess(resp)
+    }
+
+    static func setPreviewScene(_ sceneName: String, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let resp = try await sendRequest(task: task, type: "SetCurrentPreviewScene", data: ["sceneName": sceneName], id: "setprev-1")
+        try assertSuccess(resp)
+    }
+
+    static func setProgramScene(_ sceneName: String, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let resp = try await sendRequest(task: task, type: "SetCurrentProgramScene", data: ["sceneName": sceneName], id: "setprog-1")
+        try assertSuccess(resp)
+    }
+
+    static func triggerCut(toScene previewScene: String?, wsPort: Int = 4455, password: String = "") async throws {
+        guard let target = previewScene, !target.isEmpty else {
+            throw ObsWebSocketError.requestFailed("لا يوجد مشهد Preview محدد للانتقال")
+        }
+        try await setProgramScene(target, wsPort: wsPort, password: password)
+    }
+
+    static func triggerTransition(
+        transitionName: String? = nil,
+        durationMs: Int? = nil,
+        wsPort: Int = 4455,
+        password: String = ""
+    ) async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+
+        if let transitionName, !transitionName.isEmpty {
+            let r1 = try await sendRequest(task: task, type: "SetCurrentSceneTransition", data: ["transitionName": transitionName], id: "tr-name")
+            try assertSuccess(r1)
+        }
+        if let durationMs {
+            let r2 = try await sendRequest(task: task, type: "SetCurrentSceneTransitionDuration", data: ["transitionDuration": durationMs], id: "tr-dur")
+            try assertSuccess(r2)
+        }
+        let r3 = try await sendRequest(task: task, type: "TriggerStudioModeTransition", data: [:], id: "tr-go")
+        try assertSuccess(r3)
+    }
+
+    static func setInputVolumeDb(inputName: String, db: Double, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let clamped = min(0.0, max(-100.0, db))
+        let resp = try await sendRequest(task: task, type: "SetInputVolume", data: ["inputName": inputName, "inputVolumeDb": clamped], id: "svol-1")
+        try assertSuccess(resp)
+    }
+
+    static func setInputMute(inputName: String, muted: Bool, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let resp = try await sendRequest(task: task, type: "SetInputMute", data: ["inputName": inputName, "inputMuted": muted], id: "smute-1")
+        try assertSuccess(resp)
+    }
+
+    static func setInputAudioSyncOffset(inputName: String, offsetMs: Int, wsPort: Int = 4455, password: String = "") async throws {
+        let (task, session) = try await connectAndIdentify(wsPort: wsPort, password: password)
+        defer { task.cancel(with: .goingAway, reason: nil); session.finishTasksAndInvalidate() }
+        let resp = try await sendRequest(
+            task: task,
+            type: "SetInputAudioSyncOffset",
+            data: ["inputName": inputName, "inputAudioSyncOffset": offsetMs * 1_000_000],
+            id: "ssync-1"
+        )
+        try assertSuccess(resp)
     }
 
     static func fetchSourceScreenshot(

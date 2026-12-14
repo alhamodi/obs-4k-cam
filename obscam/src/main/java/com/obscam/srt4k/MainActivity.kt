@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
   private var telemetryJob: Job? = null
   private var telemetryTickCount = 0
   private var currentTallyState = "NONE"
+  private var lastRemoteCommandId = 0
   private var lastQualityForHeartbeat = ConnectionQuality.OFFLINE
   private var lastRttMsForHeartbeat = 0
 
@@ -1181,12 +1182,12 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
 
     telemetryTickCount++
     if (telemetryTickCount % 2 == 0) {
-      sendHeartbeatIfHostConfigured(health.batteryPercent, isLive)
+      sendHeartbeatIfHostConfigured(health.batteryPercent, health.temperatureC, isLive)
     }
   }
 
   @SuppressLint("HardwareIds")
-  private fun sendHeartbeatIfHostConfigured(batteryPercent: Int, isLive: Boolean) {
+  private fun sendHeartbeatIfHostConfigured(batteryPercent: Int, temperatureC: Float, isLive: Boolean) {
     val hostIp = activeProfile.hostIp.trim()
     if (!StreamConfigValidator.isValidHost(hostIp)) {
       currentTallyState = "NONE"
@@ -1196,7 +1197,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
       val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
       "${android.os.Build.MODEL.replace(" ", "_")}-${androidId.take(6)}"
     }.getOrDefault("android-cam")
-    val deviceName = android.os.Build.MODEL.ifBlank { "Android" }
+    val deviceName = activeProfile.name.ifBlank { android.os.Build.MODEL.ifBlank { "Android" } }
     val state = if (isLive) "LIVE" else "IDLE"
     val resLabel = "${activeWidth}x${activeHeight}"
     val fpsVal = if (isLive && currentFps > 0) currentFps else activeFps
@@ -1204,6 +1205,9 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     val port = activeProfile.port
     val qualityName = lastQualityForHeartbeat.name
     val rtt = lastRttMsForHeartbeat
+    val audioMuted = !activeProfile.audioEnabled || runCatching { srtCamera2.isAudioMuted }.getOrDefault(false)
+    val audioDb = if (audioMuted) -60 else -18
+    val codec = activeProfile.codec.id
 
     lifecycleScope.launch(Dispatchers.IO) {
       val reply = ObsDiscovery.sendCompanionHeartbeat(
@@ -1217,21 +1221,100 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
         mbps = mbps,
         quality = qualityName,
         rttMs = rtt,
-        batteryPct = batteryPercent
+        batteryPct = batteryPercent,
+        tempC = temperatureC,
+        audioDb = audioDb,
+        audioMuted = audioMuted,
+        codec = codec
       )
       launch(Dispatchers.Main) {
         val newTally = reply?.tally ?: "NONE"
         if (newTally != currentTallyState) {
           currentTallyState = newTally
-          if (isLive) {
-            val base = "LIVE • ${activeWidth}x${activeHeight}"
-            val tagged = when (newTally) {
-              "PROGRAM" -> "[ON AIR] $base"
-              "PREVIEW" -> "[PREVIEW] $base"
-              else -> base
-            }
-            updateStatus(StatusTone.LIVE, tagged)
+          val base = if (isLive) "LIVE • ${activeWidth}x${activeHeight}" else "${getString(R.string.status_ready)} (${activeProfile.name})"
+          val tagged = when (newTally) {
+            "PROGRAM" -> "[ON AIR] $base"
+            "PREVIEW" -> "[PREVIEW] $base"
+            else -> base
           }
+          updateStatus(if (isLive) StatusTone.LIVE else StatusTone.IDLE, tagged)
+        }
+        val cmdId = reply?.commandId
+        val cmdPayload = reply?.commandPayload
+        if (cmdId != null && cmdId > lastRemoteCommandId && cmdPayload != null) {
+          lastRemoteCommandId = cmdId
+          handleRemoteOperatorCommand(cmdPayload)
+        }
+      }
+    }
+  }
+
+  private fun handleRemoteOperatorCommand(payload: String) {
+    val parts = payload.split(":")
+    val op = parts.firstOrNull().orEmpty()
+    when (op) {
+      "RENAME" -> {
+        val newName = payload.substringAfter(":", "").trim()
+        if (newName.isNotEmpty()) {
+          activeProfile = activeProfile.copy(name = newName)
+          repo.upsertProfile(activeProfile)
+          Toast.makeText(this, "Camera renamed: $newName", Toast.LENGTH_SHORT).show()
+        }
+      }
+      "SET_PORT" -> {
+        val newPort = parts.getOrNull(1)?.toIntOrNull()
+        if (newPort != null && newPort in 1024..65535) {
+          activeProfile = activeProfile.copy(port = newPort)
+          repo.upsertProfile(activeProfile)
+          Toast.makeText(this, "SRT port → $newPort", Toast.LENGTH_SHORT).show()
+        }
+      }
+      "SET_MUTE" -> {
+        val muted = parts.getOrNull(1) == "1"
+        if (::srtCamera2.isInitialized && activeProfile.audioEnabled) {
+          if (muted) {
+            srtCamera2.disableAudio()
+            btnMuteAudio.setImageResource(R.drawable.ic_mute)
+          } else {
+            srtCamera2.enableAudio()
+            btnMuteAudio.setImageResource(R.drawable.ic_mic_on)
+          }
+        }
+      }
+      "SET_VIDEO" -> {
+        val resTier = ResolutionTier.fromId(parts.getOrNull(1))
+        val fpsVal = parts.getOrNull(2)?.toIntOrNull() ?: activeProfile.fps
+        val mbpsVal = parts.getOrNull(3)?.toIntOrNull() ?: activeProfile.bitrateMbps
+        val codecChoice = CodecChoice.fromId(parts.getOrNull(4))
+        activeProfile = activeProfile.copy(
+          resolution = resTier,
+          fps = fpsVal,
+          bitrateMbps = mbpsVal.coerceIn(2, 50),
+          codec = codecChoice
+        )
+        repo.upsertProfile(activeProfile)
+        if (!srtCamera2.isStreaming && surfaceReady && hasCameraPermission()) {
+          srtCamera2.stopPreview()
+          startCameraPreview()
+        } else {
+          Toast.makeText(this, "Remote video applied on next stream: ${resTier.label}@${fpsVal}", Toast.LENGTH_SHORT).show()
+        }
+      }
+      "START_STREAM" -> {
+        if (!srtCamera2.isStreaming) startStreamingFlow()
+      }
+      "STOP_STREAM" -> {
+        if (srtCamera2.isStreaming) stopStreaming("Remote Director Stop")
+      }
+      "RECONNECT" -> {
+        if (srtCamera2.isStreaming) {
+          stopStreaming("Remote Reconnect")
+          lifecycleScope.launch {
+            delay(800L)
+            startStreamingFlow()
+          }
+        } else {
+          startStreamingFlow()
         }
       }
     }

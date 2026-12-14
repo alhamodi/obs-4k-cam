@@ -105,6 +105,20 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
         }
     }
 
+    private var _commandProvider: (@Sendable (ConnectedDevice) -> RemoteOperatorCommand?)?
+    var commandProvider: (@Sendable (ConnectedDevice) -> RemoteOperatorCommand?)? {
+        get {
+            portLock.lock()
+            defer { portLock.unlock() }
+            return _commandProvider
+        }
+        set {
+            portLock.lock()
+            _commandProvider = newValue
+            portLock.unlock()
+        }
+    }
+
     func start() {
         queue.async { [weak self] in
             self?.startOnQueue()
@@ -198,11 +212,14 @@ final class UdpDiscoveryResponder: @unchecked Sendable {
         } else if message.hasPrefix(HeartbeatProtocol.heartbeatPrefix),
                   var device = HeartbeatProtocol.parseHeartbeat(message, senderIP: senderIP) {
             let (tally, streaming, recording) = tallyProvider?(device) ?? (.none, false, false)
+            let pendingCmd = commandProvider?(device)
             device.tally = tally
             let reply = HeartbeatProtocol.formatTallyReply(
                 tally: tally,
                 obsStreaming: streaming,
-                obsRecording: recording
+                obsRecording: recording,
+                commandId: pendingCmd?.id,
+                commandPayload: pendingCmd?.payload
             )
             sendReply(reply, to: &sender, len: senderLen)
             onDeviceHeartbeat?(device)

@@ -57,11 +57,214 @@ struct ConnectedDevice: Identifiable, Hashable, Sendable {
     let quality: String
     let rttMs: Int
     let batteryPct: Int
+    let tempC: Double
+    let audioDb: Int
+    let audioMuted: Bool
+    let codec: String
     let lastSeen: Date
     var tally: TallyState
 
+    init(
+        id: String,
+        name: String,
+        platform: String,
+        ip: String,
+        state: String,
+        srtPort: Int,
+        resolution: String,
+        fps: Int,
+        mbps: Double,
+        quality: String,
+        rttMs: Int,
+        batteryPct: Int,
+        tempC: Double = 0.0,
+        audioDb: Int = -60,
+        audioMuted: Bool = false,
+        codec: String = "HEVC",
+        lastSeen: Date = Date(),
+        tally: TallyState = .none
+    ) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.ip = ip
+        self.state = state
+        self.srtPort = srtPort
+        self.resolution = resolution
+        self.fps = fps
+        self.mbps = mbps
+        self.quality = quality
+        self.rttMs = rttMs
+        self.batteryPct = batteryPct
+        self.tempC = tempC
+        self.audioDb = audioDb
+        self.audioMuted = audioMuted
+        self.codec = codec
+        self.lastSeen = lastSeen
+        self.tally = tally
+    }
+
     var obsInputName: String {
         srtPort == 9000 ? "OBS 4K Cam (SRT)" : "OBS 4K Cam - \(name) (SRT)"
+    }
+}
+
+struct RemoteOperatorCommand: Identifiable, Hashable, Sendable {
+    let id: Int
+    let payload: String
+    let createdAt: Date
+}
+
+enum RemoteCommandBuilder {
+    private static func clean(_ text: String) -> String {
+        text.replacingOccurrences(of: "|", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func rename(_ name: String) -> String {
+        let safe = clean(name)
+        return "RENAME:\(safe.isEmpty ? "Camera" : safe)"
+    }
+
+    static func setVideo(resolution: String, fps: Int, bitrateMbps: Int, codec: String) -> String {
+        "SET_VIDEO:\(clean(resolution)):\(fps):\(bitrateMbps):\(clean(codec))"
+    }
+
+    static func setPort(_ port: Int) -> String {
+        "SET_PORT:\(SrtUrlBuilder.isValidPort(port) ? port : 9000)"
+    }
+
+    static func setMute(_ muted: Bool) -> String {
+        "SET_MUTE:\(muted ? 1 : 0)"
+    }
+
+    static func startStream() -> String { "START_STREAM" }
+    static func stopStream() -> String { "STOP_STREAM" }
+    static func reconnect() -> String { "RECONNECT" }
+}
+
+struct TelemetryPoint: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let mbps: Double
+    let fps: Int
+    let rttMs: Int
+
+    init(id: UUID = UUID(), timestamp: Date = Date(), mbps: Double, fps: Int, rttMs: Int) {
+        self.id = id
+        self.timestamp = timestamp
+        self.mbps = mbps
+        self.fps = fps
+        self.rttMs = rttMs
+    }
+}
+
+struct AudioChannelState: Hashable, Sendable {
+    var volumeDb: Double = 0.0
+    var isMuted: Bool = false
+    var syncOffsetMs: Int = 0
+    var liveLevelDb: Int = -60
+    var lastAudibleAt: Date? = nil
+    var dropoutDetected: Bool = false
+
+    func computeDropout(isLive: Bool, remoteMuted: Bool, now: Date = Date(), thresholdSeconds: TimeInterval = 6.0) -> Bool {
+        guard isLive, !isMuted, !remoteMuted else { return false }
+        if liveLevelDb > -55 { return false }
+        guard let lastAudibleAt else { return false }
+        return now.timeIntervalSince(lastAudibleAt) >= thresholdSeconds
+    }
+}
+
+enum PreviewPipelineMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case obsLiveFrame = "obs"
+    case directSrt = "srt"
+    var id: String { rawValue }
+}
+
+enum VideoWallLayout: String, CaseIterable, Identifiable, Sendable {
+    case grid2x2
+    case grid3x3
+    case solo
+    var id: String { rawValue }
+}
+
+struct CameraSlot: Identifiable, Hashable, Sendable {
+    let id: String
+    let slotNumber: Int
+    var customName: String
+    var srtPort: Int
+    var latencyMs: Int
+    var assignedDeviceId: String?
+    var device: ConnectedDevice?
+    var tally: TallyState
+    var audio: AudioChannelState
+    var telemetryHistory: [TelemetryPoint]
+    var previewMode: PreviewPipelineMode
+    var streamUrlOverride: String?
+
+    var obsSceneName: String {
+        "CAM \(slotNumber) — \(customName)"
+    }
+
+    var obsInputName: String {
+        if slotNumber == 1 && srtPort == 9000 {
+            return "OBS 4K Cam (SRT)"
+        }
+        return "OBS 4K Cam \(slotNumber) - \(customName) (SRT)"
+    }
+
+    var isConnected: Bool {
+        device != nil
+    }
+}
+
+struct SlotConflict: Identifiable, Hashable, Sendable {
+    let id: String
+    let slotIds: [String]
+    let message: String
+}
+
+enum CameraRegistryValidator {
+    static func detectConflicts(slots: [CameraSlot]) -> [SlotConflict] {
+        var conflicts: [SlotConflict] = []
+
+        for slot in slots where !(1024...65535).contains(slot.srtPort) {
+            conflicts.append(
+                SlotConflict(
+                    id: "bad-port-\(slot.id)",
+                    slotIds: [slot.id],
+                    message: "\(slot.customName): invalid SRT port \(slot.srtPort) (must be 1024–65535)"
+                )
+            )
+        }
+
+        let byPort = Dictionary(grouping: slots, by: \.srtPort)
+        for (port, group) in byPort where group.count > 1 {
+            let names = group.map(\.customName).joined(separator: ", ")
+            conflicts.append(
+                SlotConflict(
+                    id: "dup-port-\(port)",
+                    slotIds: group.map(\.id),
+                    message: "Port conflict \(port) shared by: \(names)"
+                )
+            )
+        }
+
+        let assigned = slots.filter { ($0.assignedDeviceId ?? "").isEmpty == false }
+        let byDevice = Dictionary(grouping: assigned, by: { $0.assignedDeviceId ?? "" })
+        for (devId, group) in byDevice where !devId.isEmpty && group.count > 1 {
+            let names = group.map(\.customName).joined(separator: ", ")
+            conflicts.append(
+                SlotConflict(
+                    id: "dup-dev-\(devId)",
+                    slotIds: group.map(\.id),
+                    message: "Device \(devId) bound to multiple slots: \(names)"
+                )
+            )
+        }
+
+        return conflicts.sorted { $0.id < $1.id }
     }
 }
 
@@ -107,6 +310,11 @@ enum HeartbeatProtocol {
         let rttMs = Int(parts[10]) ?? 0
         let batteryPct = min(100, max(0, Int(parts[11]) ?? 100))
 
+        let tempC = parts.count > 12 ? (Double(parts[12]) ?? 0.0) : 0.0
+        let audioDb = parts.count > 13 ? (Int(parts[13]) ?? -60) : -60
+        let audioMuted = parts.count > 14 ? (parts[14] == "1") : false
+        let codec = parts.count > 15 && !parts[15].isEmpty ? parts[15] : "HEVC"
+
         return ConnectedDevice(
             id: deviceId,
             name: name,
@@ -120,21 +328,44 @@ enum HeartbeatProtocol {
             quality: quality,
             rttMs: rttMs,
             batteryPct: batteryPct,
+            tempC: tempC,
+            audioDb: audioDb,
+            audioMuted: audioMuted,
+            codec: codec,
             lastSeen: now,
             tally: .none
         )
     }
 
-    static func formatTallyReply(tally: TallyState, obsStreaming: Bool, obsRecording: Bool) -> String {
-        "\(tallyPrefix)\(tally.rawValue)|\(obsStreaming ? 1 : 0)|\(obsRecording ? 1 : 0)"
+    static func formatTallyReply(
+        tally: TallyState,
+        obsStreaming: Bool,
+        obsRecording: Bool,
+        commandId: Int? = nil,
+        commandPayload: String? = nil
+    ) -> String {
+        let base = "\(tallyPrefix)\(tally.rawValue)|\(obsStreaming ? 1 : 0)|\(obsRecording ? 1 : 0)"
+        if let commandId, let commandPayload, !commandPayload.isEmpty {
+            let safePayload = commandPayload.replacingOccurrences(of: "|", with: "-")
+            return "\(base)|\(commandId)|\(safePayload)"
+        }
+        return base
     }
 
-    static func parseTallyReply(_ raw: String) -> (tally: TallyState, obsStreaming: Bool, obsRecording: Bool)? {
+    static func parseTallyReply(_ raw: String) -> (
+        tally: TallyState,
+        obsStreaming: Bool,
+        obsRecording: Bool,
+        commandId: Int?,
+        commandPayload: String?
+    )? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix(tallyPrefix) else { return nil }
         let parts = trimmed.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 4, let tally = TallyState(rawValue: parts[1]) else { return nil }
-        return (tally, parts[2] == "1", parts[3] == "1")
+        let cmdId = parts.count >= 6 ? Int(parts[4]) : nil
+        let cmdPayload = (parts.count >= 6 && !parts[5].isEmpty) ? parts[5] : nil
+        return (tally, parts[2] == "1", parts[3] == "1", cmdId, cmdPayload)
     }
 }
 

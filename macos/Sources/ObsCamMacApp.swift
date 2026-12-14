@@ -1,12 +1,12 @@
 import AppKit
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 enum MacTab: String, CaseIterable, Identifiable {
-    case connect
+    case cameras
+    case audio
+    case setup
     case diagnostics
     case events
-    case guide
     var id: String { rawValue }
 }
 
@@ -17,22 +17,31 @@ enum MacThemeMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private final class ObsTallyCache: @unchecked Sendable {
+private final class StudioResponderBridge: @unchecked Sendable {
     private let lock = NSLock()
-    private var snapshot: ObsStatusSnapshot?
+    private var studioState: ObsStudioState?
+    private var inputNamesByDeviceId: [String: String] = [:]
 
-    func update(_ snapshot: ObsStatusSnapshot?) {
+    func update(studioState: ObsStudioState?, slots: [CameraSlot]) {
         lock.lock()
-        self.snapshot = snapshot
+        self.studioState = studioState
+        var map: [String: String] = [:]
+        for slot in slots {
+            if let devId = slot.assignedDeviceId, !devId.isEmpty {
+                map[devId] = slot.obsInputName
+            }
+        }
+        self.inputNamesByDeviceId = map
         lock.unlock()
     }
 
     func tallyReply(for device: ConnectedDevice) -> (TallyState, Bool, Bool) {
         lock.lock()
-        let snap = self.snapshot
+        let state = studioState
+        let mappedInput = inputNamesByDeviceId[device.id] ?? device.obsInputName
         lock.unlock()
-        guard let snap else { return (.none, false, false) }
-        return (snap.tally(forSourceName: device.obsInputName), snap.isStreaming, snap.isRecording)
+        guard let state else { return (.none, false, false) }
+        return (state.snapshot.tally(forSourceName: mappedInput), state.snapshot.isStreaming, state.snapshot.isRecording)
     }
 }
 
@@ -45,7 +54,12 @@ final class MacCompanionViewModel: ObservableObject {
     @AppStorage("mac_theme_mode") var themeModeRaw: String = MacThemeMode.dark.rawValue
     @AppStorage("mac_lang_ar") var isArabic: Bool = true
 
-    @Published var selectedTab: MacTab = .connect
+    @Published var selectedTab: MacTab = .cameras
+    @Published var wallLayout: VideoWallLayout = .grid2x2
+    @Published var slots: [CameraSlot] = CameraRegistryEngine.defaultSlots(count: 4)
+    @Published var selectedSlotId: String = "cam-1"
+    @Published var conflicts: [SlotConflict] = []
+
     @Published var interfaces: [MacNetworkInterface] = []
     @Published var selectedIp: String = ""
     @Published var obsWsPassword: String = ""
@@ -54,32 +68,43 @@ final class MacCompanionViewModel: ObservableObject {
     @Published var discoveryBindError: String? = nil
     @Published var lastClientPing: String = "بانتظار بحث الجوال…"
     @Published var obsStatusMessage: String = ""
+    @Published var lastObsError: String? = nil
     @Published var isUpdatingObs: Bool = false
-    @Published var obsSnapshot: ObsStatusSnapshot? = nil {
+    @Published var studioState: ObsStudioState? = nil {
         didSet {
-            tallyCache.update(obsSnapshot)
-            refreshDeviceTallies()
+            syncBridgeAndSlotTallies()
         }
     }
+    @Published var selectedTransitionName: String = "Cut"
+    @Published var transitionDurationMs: Int = 300
     @Published var firewallSummary: String = ""
     @Published var udpPortAvailable: Bool = true
-
-    // Live Multi-Camera Control Center state (populated ONLY from real UDP heartbeats)
-    @Published var connectedDevices: [ConnectedDevice] = []
     @Published var eventLog: [StudioEvent] = []
-    @Published var previewImage: NSImage? = nil
-    @Published var selectedPreviewSource: String = ObsWebSocketClient.defaultInputName
-    @Published var isLoadingPreview: Bool = false
+
+    let previewManager = SrtVideoPreviewManager()
 
     private let responder = UdpDiscoveryResponder()
-    private let tallyCache = ObsTallyCache()
+    private let commandQueue = RemoteCommandQueue()
+    private let bridge = StudioResponderBridge()
     private var timer: Timer?
     private var terminateObserver: NSObjectProtocol?
-    private var obsPollCounter = 0
+    private var tickCount = 0
 
     var themeMode: MacThemeMode {
         get { MacThemeMode(rawValue: themeModeRaw) ?? .dark }
         set { themeModeRaw = newValue.rawValue }
+    }
+
+    var selectedSlot: CameraSlot? {
+        slots.first(where: { $0.id == selectedSlotId }) ?? slots.first
+    }
+
+    var connectedSlotsCount: Int {
+        slots.filter(\.isConnected).count
+    }
+
+    var obsSnapshot: ObsStatusSnapshot? {
+        studioState?.snapshot
     }
 
     init() {
@@ -88,9 +113,15 @@ final class MacCompanionViewModel: ObservableObject {
         passwordSavedInKeychain = !savedPass.isEmpty
 
         refreshInterfaces()
+        recomputeConflicts()
+        bridge.update(studioState: nil, slots: slots)
+
         responder.srtPort = srtPort
-        responder.tallyProvider = { [tallyCache] device in
-            tallyCache.tallyReply(for: device)
+        responder.tallyProvider = { [bridge] device in
+            bridge.tallyReply(for: device)
+        }
+        responder.commandProvider = { [commandQueue] device in
+            commandQueue.activeCommand(forDeviceId: device.id)
         }
         responder.onBindStatus = { [weak self] active, err in
             Task { @MainActor in
@@ -98,16 +129,16 @@ final class MacCompanionViewModel: ObservableObject {
                 self?.discoveryBindError = err
                 self?.logEvent(
                     category: "DISCOVERY",
-                    message: active ? "UDP 9001 Discovery & Heartbeat active" : "UDP 9001 bind failed: \(err ?? "-")",
+                    message: active ? "UDP 9001 Studio Hub active" : "UDP 9001 bind error: \(err ?? "-")",
                     isError: !active
                 )
             }
         }
         responder.onClientPing = { [weak self] senderIp in
             Task { @MainActor in
-                let formatter = DateFormatter()
-                formatter.dateFormat = "HH:mm:ss"
-                self?.lastClientPing = "\(senderIp) @ \(formatter.string(from: Date()))"
+                let f = DateFormatter()
+                f.dateFormat = "HH:mm:ss"
+                self?.lastClientPing = "\(senderIp) @ \(f.string(from: Date()))"
                 self?.logEvent(category: "DISCOVERY", message: "Discover ping from \(senderIp)")
             }
         }
@@ -118,15 +149,16 @@ final class MacCompanionViewModel: ObservableObject {
         }
         responder.start()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.tickCount += 1
                 self.pruneExpiredDevices()
-                self.obsPollCounter += 1
-                if self.obsPollCounter % 2 == 0 {
+                if self.tickCount % 2 == 0 {
                     self.refreshInterfaces()
                     await self.pollObsSilently()
                 }
+                await self.refreshObsVideoWallFrames()
             }
         }
 
@@ -153,68 +185,282 @@ final class MacCompanionViewModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         responder.stop()
+        previewManager.stopAll()
     }
 
-    func logEvent(category: String, message: String, isError: Bool = false) {
-        let entry = StudioEvent(category: category, message: message, isError: isError)
-        eventLog.insert(entry, at: 0)
-        if eventLog.count > 200 {
-            eventLog.removeLast(eventLog.count - 200)
+    // MARK: - Slots & Conflicts
+
+    func addCameraSlot() {
+        slots = CameraRegistryEngine.addSlot(to: slots, latencyMs: latencyMs)
+        recomputeConflicts()
+        logEvent(category: "STUDIO", message: "Added CAM \(slots.count) (SRT :\(slots.last?.srtPort ?? 9000))")
+    }
+
+    func removeLastCameraSlot() {
+        if let last = slots.last {
+            previewManager.stopReceiver(slotId: last.id)
+        }
+        slots = CameraRegistryEngine.removeLastEmptyOrExcessSlot(from: slots)
+        if !slots.contains(where: { $0.id == selectedSlotId }), let first = slots.first {
+            selectedSlotId = first.id
+        }
+        recomputeConflicts()
+    }
+
+    func syncResponderPortIfSlot1() {
+        if let first = slots.first {
+            srtPort = first.srtPort
+        }
+        recomputeConflicts()
+    }
+
+    func recomputeConflicts() {
+        conflicts = CameraRegistryValidator.detectConflicts(slots: slots)
+    }
+
+    func applyPreviewMode(forSlotAt index: Int) {
+        guard slots.indices.contains(index) else { return }
+        let slot = slots[index]
+        switch slot.previewMode {
+        case .directSrt:
+            previewManager.startReceiver(slotId: slot.id, port: slot.srtPort, latencyMs: slot.latencyMs)
+            logEvent(category: "VIDEO", message: "Started DirectSRT HW preview on :\(slot.srtPort) for \(slot.customName)")
+        case .obsLiveFrame:
+            previewManager.stopReceiver(slotId: slot.id)
+            logEvent(category: "VIDEO", message: "Switched \(slot.customName) preview to OBS Live Frame")
         }
     }
 
-    func clearEventLog() {
-        eventLog.removeAll()
-    }
-
-    func copyEventLog() {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        let text = eventLog.map {
-            "[\(formatter.string(from: $0.timestamp))] [\($0.category)] \($0.message)"
-        }.joined(separator: "\n")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    // MARK: - Heartbeat Ingestion
 
     private func handleHeartbeat(_ device: ConnectedDevice) {
-        let existingIdx = connectedDevices.firstIndex(where: { $0.id == device.id })
-        let updatedTally = obsSnapshot?.tally(forSourceName: device.obsInputName) ?? device.tally
-        var stamped = device
-        stamped.tally = updatedTally
-
-        if let idx = existingIdx {
-            let prev = connectedDevices[idx]
-            if prev.state != stamped.state {
-                logEvent(category: "DEVICE", message: "\(stamped.name) (\(stamped.platform)) → \(stamped.state) on port \(stamped.srtPort)")
-            }
-            if prev.tally != stamped.tally {
-                logEvent(category: "TALLY", message: "\(stamped.name) tally → \(stamped.tally.rawValue)")
-            }
-            connectedDevices[idx] = stamped
-        } else {
-            connectedDevices.append(stamped)
-            logEvent(category: "DEVICE", message: "Connected: \(stamped.name) (\(stamped.platform), \(stamped.ip):\(stamped.srtPort))")
+        let prevSlots = slots
+        guard let idx = CameraRegistryEngine.ingestHeartbeat(device, into: &slots) else { return }
+        let isNew = prevSlots.count != slots.count || prevSlots[idx].device == nil
+        if isNew {
+            logEvent(category: "DEVICE", message: "Online CAM \(slots[idx].slotNumber): \(device.name) (\(device.platform) \(device.ip):\(device.srtPort))")
         }
+        if slots[idx].audio.dropoutDetected && (prevSlots.indices.contains(idx) ? !prevSlots[idx].audio.dropoutDetected : false) {
+            logEvent(category: "AUDIO", message: "Audio dropout detected on CAM \(slots[idx].slotNumber) (\(slots[idx].customName))", isError: true)
+        }
+        recomputeConflicts()
+        syncBridgeAndSlotTallies()
     }
 
     private func pruneExpiredDevices() {
-        let active = MultiCamPortAllocator.pruneStaleDevices(connectedDevices, timeoutSeconds: 10.0)
-        if active.count != connectedDevices.count {
-            let activeIds = Set(active.map(\.id))
-            for removed in connectedDevices where !activeIds.contains(removed.id) {
-                logEvent(category: "DEVICE", message: "Disconnected (timeout): \(removed.name) (\(removed.ip))", isError: true)
+        let expired = CameraRegistryEngine.expireStaleDevices(in: &slots, timeoutSeconds: 10.0)
+        if !expired.isEmpty {
+            for dev in expired {
+                logEvent(category: "DEVICE", message: "Offline (timeout): \(dev.name) (\(dev.ip))", isError: true)
             }
-            connectedDevices = active
+            syncBridgeAndSlotTallies()
         }
     }
 
-    private func refreshDeviceTallies() {
-        guard let obs = obsSnapshot else { return }
-        for idx in connectedDevices.indices {
-            connectedDevices[idx].tally = obs.tally(forSourceName: connectedDevices[idx].obsInputName)
+    private func syncBridgeAndSlotTallies() {
+        bridge.update(studioState: studioState, slots: slots)
+        for idx in slots.indices {
+            if let obs = studioState?.snapshot {
+                slots[idx].tally = obs.tally(forSourceName: slots[idx].obsInputName)
+            } else {
+                slots[idx].tally = .none
+            }
+            if let obsAudio = studioState?.audioInputs[slots[idx].obsInputName] {
+                slots[idx].audio.volumeDb = obsAudio.volumeDb
+                slots[idx].audio.isMuted = obsAudio.isMuted
+                slots[idx].audio.syncOffsetMs = obsAudio.syncOffsetMs
+            }
         }
     }
+
+    // MARK: - Remote Camera Operator
+
+    func sendRemoteCommand(to slot: CameraSlot, payload: String) {
+        guard let devId = slot.assignedDeviceId, !devId.isEmpty else { return }
+        let cmd = commandQueue.enqueue(deviceId: devId, payload: payload)
+        logEvent(category: "OPERATOR", message: "Queued #\(cmd.id) → CAM \(slot.slotNumber): \(payload)")
+    }
+
+    // MARK: - OBS Studio Director
+
+    var overallTallyState: TallyState {
+        if slots.contains(where: { $0.tally == .program }) { return .program }
+        if slots.contains(where: { $0.tally == .preview }) { return .preview }
+        if let snap = studioState?.snapshot {
+            return snap.tally(forSourceName: ObsWebSocketClient.defaultInputName)
+        }
+        return .none
+    }
+
+    func setObsStudioMode(_ enabled: Bool) {
+        let pass = obsWsPassword
+        Task {
+            do {
+                try await ObsWebSocketClient.setStudioModeEnabled(enabled, password: pass)
+                logEvent(category: "OBS", message: "Studio Mode → \(enabled ? "ON" : "OFF")")
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func provisionAllCameraScenes() {
+        let pass = obsWsPassword
+        let currentSlots = slots
+        isUpdatingObs = true
+        Task {
+            do {
+                try await ObsWebSocketClient.setStudioModeEnabled(true, password: pass)
+                for slot in currentSlots {
+                    _ = try await ObsWebSocketClient.upsertSrtSource(
+                        inputName: slot.obsInputName,
+                        srtPort: slot.srtPort,
+                        latencyMs: slot.latencyMs,
+                        password: pass,
+                        sceneName: slot.obsSceneName
+                    )
+                }
+                logEvent(category: "OBS", message: "Provisioned \(currentSlots.count) OBS Studio scenes & SRT inputs")
+                obsStatusMessage = isArabic ? "تم إنشاء وتحديث مشاهد \(currentSlots.count) كاميرات في OBS" : "Provisioned \(currentSlots.count) camera scenes in OBS"
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+            isUpdatingObs = false
+        }
+    }
+
+    func sendSlotToPreview(_ slot: CameraSlot) {
+        selectedSlotId = slot.id
+        let pass = obsWsPassword
+        let targetScene = slot.obsSceneName
+        let sceneExists = studioState?.scenes.contains(targetScene) ?? false
+        guard sceneExists else {
+            lastObsError = isArabic ? "مشهد \(targetScene) غير موجود — اضغط تجهيز مشاهد OBS أولاً" : "Scene \(targetScene) not found — click Provision OBS Scenes"
+            logEvent(category: "SWITCHER", message: lastObsError ?? "", isError: true)
+            return
+        }
+        Task {
+            do {
+                if studioState?.studioModeEnabled == true {
+                    try await ObsWebSocketClient.setPreviewScene(targetScene, password: pass)
+                    logEvent(category: "SWITCHER", message: "Preview → \(targetScene)")
+                } else {
+                    try await ObsWebSocketClient.setProgramScene(targetScene, password: pass)
+                    logEvent(category: "SWITCHER", message: "Program → \(targetScene)")
+                }
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func cutToSlot(_ slot: CameraSlot) {
+        selectedSlotId = slot.id
+        let pass = obsWsPassword
+        let targetScene = slot.obsSceneName
+        Task {
+            do {
+                try await ObsWebSocketClient.setProgramScene(targetScene, password: pass)
+                logEvent(category: "SWITCHER", message: "CUT → \(targetScene)")
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func performCut() {
+        let previewScene = studioState?.snapshot.previewScene ?? selectedSlot?.obsSceneName
+        let pass = obsWsPassword
+        Task {
+            do {
+                try await ObsWebSocketClient.triggerCut(toScene: previewScene, password: pass)
+                logEvent(category: "SWITCHER", message: "CUT executed → \(previewScene ?? "-")")
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func performTransition() {
+        let pass = obsWsPassword
+        let tName = selectedTransitionName
+        let dur = transitionDurationMs
+        Task {
+            do {
+                try await ObsWebSocketClient.triggerTransition(transitionName: tName, durationMs: dur, password: pass)
+                logEvent(category: "SWITCHER", message: "TRANSITION (\(tName) \(dur)ms)")
+                await pollObsSilently()
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func applyObsVolume(slotIndex: Int) {
+        guard slots.indices.contains(slotIndex) else { return }
+        let name = slots[slotIndex].obsInputName
+        let db = slots[slotIndex].audio.volumeDb
+        let pass = obsWsPassword
+        Task {
+            do {
+                try await ObsWebSocketClient.setInputVolumeDb(inputName: name, db: db, password: pass)
+                logEvent(category: "AUDIO", message: "\(name) gain → \(String(format: "%.1f", db)) dB")
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func toggleObsMute(slotIndex: Int) {
+        guard slots.indices.contains(slotIndex) else { return }
+        let name = slots[slotIndex].obsInputName
+        let nextMute = !slots[slotIndex].audio.isMuted
+        slots[slotIndex].audio.isMuted = nextMute
+        let pass = obsWsPassword
+        Task {
+            do {
+                try await ObsWebSocketClient.setInputMute(inputName: name, muted: nextMute, password: pass)
+                logEvent(category: "AUDIO", message: "\(name) → \(nextMute ? "MUTED" : "UNMUTED")")
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    func applyObsSyncOffset(slotIndex: Int) {
+        guard slots.indices.contains(slotIndex) else { return }
+        let name = slots[slotIndex].obsInputName
+        let offset = slots[slotIndex].audio.syncOffsetMs
+        let pass = obsWsPassword
+        Task {
+            do {
+                try await ObsWebSocketClient.setInputAudioSyncOffset(inputName: name, offsetMs: offset, password: pass)
+                logEvent(category: "AUDIO", message: "\(name) sync offset → \(offset)ms")
+            } catch {
+                recordObsError(error)
+            }
+        }
+    }
+
+    // MARK: - Live Video Wall Polling (OBS Screenshots)
+
+    private func refreshObsVideoWallFrames() async {
+        guard studioState != nil else { return }
+        let pass = obsWsPassword
+        for slot in slots where slot.previewMode == .obsLiveFrame {
+            if let data = try? await ObsWebSocketClient.fetchSourceScreenshot(sourceName: slot.obsInputName, imageWidth: 420, password: pass),
+               let img = NSImage(data: data) {
+                previewManager.updateObsFrame(slotId: slot.id, image: img)
+            }
+        }
+    }
+
+    // MARK: - Network, Keychain, Legacy Setup
 
     func refreshInterfaces() {
         let found = MacNetworkHelper.activeIPv4Interfaces()
@@ -225,38 +471,23 @@ final class MacCompanionViewModel: ObservableObject {
     }
 
     var obsListenerUrl: String {
-        SrtUrlBuilder.listenerUrl(port: srtPort, latencyMs: latencyMs)
+        let port = selectedSlot?.srtPort ?? srtPort
+        return SrtUrlBuilder.listenerUrl(port: port, latencyMs: latencyMs)
     }
 
     var phoneSrtUrl: String {
-        SrtUrlBuilder.callerUrl(hostIp: selectedIp, port: srtPort)
-    }
-
-    var overallTallyState: TallyState {
-        if let obs = obsSnapshot {
-            if let prog = connectedDevices.first(where: { $0.tally == .program }) {
-                return prog.tally
-            }
-            let primaryTally = obs.tally(forSourceName: ObsWebSocketClient.defaultInputName)
-            if primaryTally != .none { return primaryTally }
-            if let prev = connectedDevices.first(where: { $0.tally == .preview }) {
-                return prev.tally
-            }
-        }
-        return .none
+        let port = selectedSlot?.srtPort ?? srtPort
+        return SrtUrlBuilder.callerUrl(hostIp: selectedIp, port: port)
     }
 
     func applyPreset(_ preset: MacObsPreset) {
         srtPort = preset.port
         latencyMs = preset.latencyMs
-    }
-
-    func allocateNextMultiCamPort() {
-        var used = Set(connectedDevices.map(\.srtPort))
-        used.insert(srtPort)
-        let next = MultiCamPortAllocator.nextAvailablePort(basePort: 9000, usedPorts: used)
-        srtPort = next
-        logEvent(category: "DEVICE", message: "Allocated multi-cam SRT port \(next)")
+        if !slots.isEmpty {
+            slots[0].srtPort = preset.port
+            slots[0].latencyMs = preset.latencyMs
+        }
+        recomputeConflicts()
     }
 
     func savePasswordToKeychain() {
@@ -282,12 +513,15 @@ final class MacCompanionViewModel: ObservableObject {
         obsStatusMessage = isArabic ? "تم نسخ رابط OBS إلى الحافظة" : "OBS Listener URL copied"
     }
 
-    func configureObsSource(inputName: String = ObsWebSocketClient.defaultInputName, portOverride: Int? = nil) {
+    func configureObsSource(slot: CameraSlot? = nil) {
+        let target = slot ?? selectedSlot
+        let inputName = target?.obsInputName ?? ObsWebSocketClient.defaultInputName
+        let port = target?.srtPort ?? srtPort
+        let latency = target?.latencyMs ?? latencyMs
+        let pass = obsWsPassword
+
         isUpdatingObs = true
         obsStatusMessage = isArabic ? "جاري الاتصال بـ OBS…" : "Connecting to OBS…"
-        let port = portOverride ?? srtPort
-        let latency = latencyMs
-        let pass = obsWsPassword
         Task {
             do {
                 let message = try await ObsWebSocketClient.upsertSrtSource(
@@ -296,87 +530,103 @@ final class MacCompanionViewModel: ObservableObject {
                     latencyMs: latency,
                     password: pass
                 )
-                self.obsStatusMessage = message
-                self.selectedPreviewSource = inputName
-                self.logEvent(category: "OBS", message: message)
-                await self.runDiagnostics()
-                await self.refreshSourcePreview(sourceName: inputName)
+                obsStatusMessage = message
+                lastObsError = nil
+                logEvent(category: "OBS", message: message)
+                await runDiagnostics()
             } catch {
-                self.obsStatusMessage = error.localizedDescription
-                self.logEvent(category: "OBS", message: error.localizedDescription, isError: true)
+                recordObsError(error)
             }
-            self.isUpdatingObs = false
-        }
-    }
-
-    func refreshSourcePreview(sourceName: String? = nil) async {
-        let target = sourceName ?? selectedPreviewSource
-        selectedPreviewSource = target
-        isLoadingPreview = true
-        defer { isLoadingPreview = false }
-        do {
-            if let data = try await ObsWebSocketClient.fetchSourceScreenshot(sourceName: target, imageWidth: 480, password: obsWsPassword),
-               let img = NSImage(data: data) {
-                previewImage = img
-                logEvent(category: "OBS", message: "Updated source preview for \"\(target)\"")
-            }
-        } catch {
-            previewImage = nil
-            logEvent(category: "OBS", message: "Preview unavailable for \"\(target)\": \(error.localizedDescription)", isError: true)
+            isUpdatingObs = false
         }
     }
 
     func toggleObsStream() {
-        guard let obs = obsSnapshot else { return }
-        let target = !obs.isStreaming
+        guard let state = studioState else { return }
+        let target = !state.snapshot.isStreaming
+        let pass = obsWsPassword
         Task {
             do {
-                try await ObsWebSocketClient.setStreamActive(target, password: obsWsPassword)
+                try await ObsWebSocketClient.setStreamActive(target, password: pass)
                 logEvent(category: "OBS", message: target ? "Started OBS Stream" : "Stopped OBS Stream")
                 await pollObsSilently()
             } catch {
-                obsStatusMessage = error.localizedDescription
-                logEvent(category: "OBS", message: error.localizedDescription, isError: true)
+                recordObsError(error)
             }
         }
     }
 
     func toggleObsRecord() {
-        guard let obs = obsSnapshot else { return }
-        let target = !obs.isRecording
+        guard let state = studioState else { return }
+        let target = !state.snapshot.isRecording
+        let pass = obsWsPassword
         Task {
             do {
-                try await ObsWebSocketClient.setRecordActive(target, password: obsWsPassword)
+                try await ObsWebSocketClient.setRecordActive(target, password: pass)
                 logEvent(category: "OBS", message: target ? "Started OBS Recording" : "Stopped OBS Recording")
                 await pollObsSilently()
             } catch {
-                obsStatusMessage = error.localizedDescription
-                logEvent(category: "OBS", message: error.localizedDescription, isError: true)
+                recordObsError(error)
             }
         }
     }
 
     private func pollObsSilently() async {
+        let tracked = slots.map(\.obsInputName)
         do {
-            obsSnapshot = try await ObsWebSocketClient.fetchStatus(password: obsWsPassword)
+            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, password: obsWsPassword)
+            studioState = state
+            lastObsError = nil
+            if let firstTrans = state.transitions.first, !state.transitions.contains(selectedTransitionName) {
+                selectedTransitionName = firstTrans
+            }
         } catch {
-            obsSnapshot = nil
+            studioState = nil
         }
     }
 
     func runDiagnostics() async {
+        recomputeConflicts()
         firewallSummary = FirewallChecker.readGlobalFirewallSummary()
-        udpPortAvailable = PortChecker.isUdpPortBindable(srtPort)
+        udpPortAvailable = PortChecker.isUdpPortBindable(selectedSlot?.srtPort ?? srtPort)
+        let tracked = slots.map(\.obsInputName)
         do {
-            let snap = try await ObsWebSocketClient.fetchStatus(password: obsWsPassword)
-            obsSnapshot = snap
-            obsStatusMessage = isArabic ? "اتصال OBS WebSocket سليم (v\(snap.obsVersion))" : "OBS WebSocket connected (v\(snap.obsVersion))"
-            logEvent(category: "DIAG", message: "Diagnostics passed — OBS \(snap.obsVersion), Scene: \(snap.activeScene)")
+            let state = try await ObsWebSocketClient.fetchStudioState(trackedInputs: tracked, password: obsWsPassword)
+            studioState = state
+            lastObsError = nil
+            obsStatusMessage = isArabic ? "اتصال OBS WebSocket سليم (v\(state.snapshot.obsVersion))" : "OBS WebSocket connected (v\(state.snapshot.obsVersion))"
+            logEvent(category: "DIAG", message: "Diagnostics passed — OBS \(state.snapshot.obsVersion), Program: \(state.snapshot.activeScene)")
         } catch {
-            obsSnapshot = nil
-            obsStatusMessage = error.localizedDescription
-            logEvent(category: "DIAG", message: error.localizedDescription, isError: true)
+            studioState = nil
+            recordObsError(error)
         }
+    }
+
+    private func recordObsError(_ error: Error) {
+        let msg = error.localizedDescription
+        lastObsError = msg
+        obsStatusMessage = msg
+        logEvent(category: "OBS", message: msg, isError: true)
+    }
+
+    func logEvent(category: String, message: String, isError: Bool = false) {
+        let entry = StudioEvent(category: category, message: message, isError: isError)
+        eventLog.insert(entry, at: 0)
+        if eventLog.count > 200 {
+            eventLog.removeLast(eventLog.count - 200)
+        }
+    }
+
+    func clearEventLog() {
+        eventLog.removeAll()
+    }
+
+    func copyEventLog() {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        let text = eventLog.map { "[\(f.string(from: $0.timestamp))] [\($0.category)] \($0.message)" }.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -392,31 +642,40 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            headerBar
-            studioStatusStrip
+        VStack(alignment: .leading, spacing: 10) {
+            StudioHeaderBar(vm: vm)
+            ObsBroadcastStrip(vm: vm)
+
+            VideoWallView(vm: vm, previewManager: vm.previewManager)
+            ProductionSwitcherBar(vm: vm)
 
             Picker("", selection: $vm.selectedTab) {
-                Text(vm.isArabic ? "الاستوديو وOBS" : "Studio & OBS").tag(MacTab.connect)
+                Text(vm.isArabic ? "الكاميرات والرسوم" : "Cameras & Charts").tag(MacTab.cameras)
+                Text(vm.isArabic ? "خلاط الصوت" : "Audio Mixer").tag(MacTab.audio)
+                Text(vm.isArabic ? "الربط وQR" : "Network & OBS Setup").tag(MacTab.setup)
                 Text(vm.isArabic ? "التشخيص" : "Diagnostics").tag(MacTab.diagnostics)
                 Text(vm.isArabic ? "سجل الأحداث (\(vm.eventLog.count))" : "Events (\(vm.eventLog.count))").tag(MacTab.events)
-                Text(vm.isArabic ? "دليل الإعداد" : "Setup Guide").tag(MacTab.guide)
             }
             .pickerStyle(.segmented)
 
-            switch vm.selectedTab {
-            case .connect:
-                connectView
-            case .diagnostics:
-                diagnosticsView
-            case .events:
-                eventsView
-            case .guide:
-                guideView
+            Group {
+                switch vm.selectedTab {
+                case .cameras:
+                    CameraManagerDockView(vm: vm)
+                case .audio:
+                    AudioMixerView(vm: vm)
+                case .setup:
+                    setupView
+                case .diagnostics:
+                    diagnosticsView
+                case .events:
+                    eventsView
+                }
             }
+            .frame(minHeight: 225)
         }
-        .padding(18)
-        .frame(width: 720)
+        .padding(16)
+        .frame(minWidth: 1060, minHeight: 780)
         .preferredColorScheme(colorSchemeOverride)
         .environment(\.layoutDirection, vm.isArabic ? .rightToLeft : .leftToRight)
         .task {
@@ -424,182 +683,32 @@ struct ContentView: View {
         }
     }
 
-    private var headerBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("OBS 4K Cam v2.0.0 — \(vm.isArabic ? "مركز تحكم البث" : "Broadcast Control Center")")
-                    .font(.title3.bold())
-                Text(vm.discoveryActive
-                     ? (vm.isArabic ? "البحث والنبض التلقائي نشط على UDP 9001 (بدون إنترنت)" : "Auto-Discovery & Heartbeat active on UDP 9001 (offline LAN/Hotspot)")
-                     : (vm.isArabic ? "تنبيه: تعذر ربط UDP 9001 (\(vm.discoveryBindError ?? "-"))" : "UDP 9001 error: \(vm.discoveryBindError ?? "-")"))
-                    .font(.caption)
-                    .foregroundStyle(vm.discoveryActive ? Color.secondary : Color.orange)
-            }
-
-            Spacer()
-
-            Picker("", selection: $vm.themeModeRaw) {
-                Text("Dark").tag(MacThemeMode.dark.rawValue)
-                Text("Light").tag(MacThemeMode.light.rawValue)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 110)
-
-            Button(vm.isArabic ? "EN" : "عربي") {
-                vm.isArabic.toggle()
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
-    private var studioStatusStrip: some View {
-        HStack(spacing: 10) {
-            tallyBadge(vm.overallTallyState)
-
-            if let obs = vm.obsSnapshot {
-                Label("OBS \(obs.obsVersion) • \(obs.activeScene)", systemImage: "checkmark.circle.fill")
-                    .font(.caption.bold())
-                    .foregroundStyle(.green)
-
-                Spacer()
-
-                Button(obs.isStreaming
-                       ? (vm.isArabic ? "إيقاف البث" : "Stop Stream")
-                       : (vm.isArabic ? "بدء البث" : "Start Stream")) {
-                    vm.toggleObsStream()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(obs.isStreaming ? .red : .accentColor)
-                .controlSize(.small)
-
-                Button(obs.isRecording
-                       ? (vm.isArabic ? "إيقاف التسجيل" : "Stop Rec")
-                       : (vm.isArabic ? "تسجيل" : "Record")) {
-                    vm.toggleObsRecord()
-                }
-                .buttonStyle(.bordered)
-                .tint(obs.isRecording ? .orange : .primary)
-                .controlSize(.small)
-            } else {
-                Label(vm.isArabic ? "OBS WebSocket غير متصل (4455)" : "OBS WebSocket Offline (4455)", systemImage: "xmark.circle")
+    private var setupView: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(vm.isArabic ? "عنوان IP الماك على الهوتسبوت / الشبكة" : "Mac Local / Hotspot IP")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button(vm.isArabic ? "اتصال بـ OBS" : "Connect OBS") {
-                    Task { await vm.runDiagnostics() }
+
+                if vm.interfaces.isEmpty {
+                    Text(vm.isArabic ? "غير متصل بشبكة واي فاي أو هوتسبوت" : "No active Wi-Fi or Hotspot interface")
+                        .foregroundStyle(.orange)
+                } else {
+                    Picker("", selection: $vm.selectedIp) {
+                        ForEach(vm.interfaces) { iface in
+                            Text("\(iface.ip)  (\(iface.name))").tag(iface.ip)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 260)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(10)
-        .background(Color.black.opacity(0.18))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var connectView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(vm.isArabic ? "عنوان IP الماك على الهوتسبوت / الشبكة" : "Mac Local / Hotspot IP")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    if vm.interfaces.isEmpty {
-                        Text(vm.isArabic ? "غير متصل بشبكة واي فاي أو هوتسبوت" : "No active Wi-Fi or Hotspot interface")
-                            .foregroundStyle(.orange)
-                    } else {
-                        Picker("", selection: $vm.selectedIp) {
-                            ForEach(vm.interfaces) { iface in
-                                Text("\(iface.ip)  (\(iface.name))").tag(iface.ip)
-                            }
-                        }
-                        .labelsHidden()
-                    }
-
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(vm.isArabic ? "منفذ SRT" : "SRT Port")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 4) {
-                                TextField("9000", value: $vm.srtPort, format: .number)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 80)
-                                Button(vm.isArabic ? "+كاميرا" : "+Cam") {
-                                    vm.allocateNextMultiCamPort()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .help(vm.isArabic ? "تخصيص المنفذ التالي لإضافة هاتف آخر" : "Allocate next SRT port for an additional camera")
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(vm.isArabic ? "التأخير" : "Latency")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Picker("", selection: $vm.latencyMs) {
-                                Text("50 ms").tag(50)
-                                Text("120 ms").tag(120)
-                                Text("250 ms").tag(250)
-                                Text("500 ms").tag(500)
-                            }
-                            .labelsHidden()
-                            .frame(width: 105)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        ForEach(MacObsPreset.all) { preset in
-                            Button(preset.id.uppercased()) {
-                                vm.applyPreset(preset)
-                            }
-                            .buttonStyle(.bordered)
-                            .font(.caption)
-                        }
-                    }
-
-                    Text("\(vm.isArabic ? "آخر اتصال من الجوال:" : "Last phone ping:") \(vm.lastClientPing)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if let qr = makeQrImage(text: vm.phoneSrtUrl) {
-                    VStack(spacing: 4) {
-                        Image(nsImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .frame(width: 112, height: 112)
-                            .background(Color.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        Text(vm.phoneSrtUrl)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Divider()
-
-            HStack(alignment: .top, spacing: 12) {
-                connectedDevicesPanel
-                sourcePreviewPanel
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(vm.isArabic ? "تكامل OBS Studio التلقائي (\(ObsWebSocketClient.defaultInputName))" : "OBS Studio Auto-Setup (\(ObsWebSocketClient.defaultInputName))")
-                    .font(.subheadline.bold())
 
                 HStack(spacing: 8) {
                     SecureField(vm.isArabic ? "كلمة مرور OBS WebSocket (اختياري)" : "OBS WebSocket Password (optional)", text: $vm.obsWsPassword)
                         .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
 
-                    Button(vm.isArabic ? "حفظ Keychain" : "Save") {
+                    Button(vm.isArabic ? "حفظ Keychain" : "Save Keychain") {
                         vm.savePasswordToKeychain()
                     }
                     .buttonStyle(.bordered)
@@ -610,17 +719,9 @@ struct ContentView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-
-                    Button {
-                        vm.configureObsSource()
-                    } label: {
-                        Text(vm.isUpdatingObs ? (vm.isArabic ? "جاري التحديث…" : "Updating…") : (vm.isArabic ? "إضافة / تحديث في OBS" : "Add / Update OBS"))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(vm.isUpdatingObs)
                 }
 
-                HStack {
+                HStack(spacing: 8) {
                     Text(vm.obsListenerUrl)
                         .font(.system(size: 11, design: .monospaced))
                         .padding(6)
@@ -631,131 +732,43 @@ struct ContentView: View {
                     Button(vm.isArabic ? "نسخ رابط OBS" : "Copy OBS URL") {
                         vm.copyListenerUrl()
                     }
+
+                    Button(vm.isArabic ? "إضافة / تحديث في OBS" : "Upsert Selected in OBS") {
+                        vm.configureObsSource()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isUpdatingObs)
                 }
 
                 if !vm.obsStatusMessage.isEmpty {
                     Text(vm.obsStatusMessage)
                         .font(.caption)
-                        .foregroundStyle(.primary)
                 }
             }
-        }
-    }
 
-    private var connectedDevicesPanel: some View {
-        GroupBox(vm.isArabic ? "الأجهزة المتصلة فعلياً (\(vm.connectedDevices.count))" : "Live Connected Devices (\(vm.connectedDevices.count))") {
-            VStack(alignment: .leading, spacing: 8) {
-                if vm.connectedDevices.isEmpty {
-                    Text(vm.isArabic
-                         ? "لا توجد أجهزة متصلة فعلياً بعد.\nافتح OBS 4K Cam على الهاتف واضغط بحث أو بدء البث."
-                         : "No real devices connected yet.\nOpen OBS 4K Cam on your phone to register via heartbeat.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 110, alignment: .center)
-                        .multilineTextAlignment(.center)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(vm.connectedDevices) { dev in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Circle()
-                                            .fill(qualityColor(dev.quality))
-                                            .frame(width: 8, height: 8)
-                                        Text("\(dev.name) (\(dev.platform))")
-                                            .font(.caption.bold())
-                                        Spacer()
-                                        tallyBadge(dev.tally)
-                                        Text(dev.state)
-                                            .font(.system(size: 10, weight: .bold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(dev.state == "LIVE" ? Color.red.opacity(0.85) : Color.gray.opacity(0.35))
-                                            .foregroundStyle(.white)
-                                            .clipShape(Capsule())
-                                    }
+            Spacer()
 
-                                    Text("\(dev.ip):\(dev.srtPort) • \(dev.resolution)@\(dev.fps) • \(String(format: "%.1f", dev.mbps)) Mbps • RTT \(dev.rttMs)ms • Bat \(dev.batteryPct)%")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-
-                                    HStack(spacing: 6) {
-                                        Button(vm.isArabic ? "ربط بـ OBS" : "Upsert OBS") {
-                                            vm.configureObsSource(inputName: dev.obsInputName, portOverride: dev.srtPort)
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-
-                                        Button(vm.isArabic ? "معاينة" : "Preview") {
-                                            Task { await vm.refreshSourcePreview(sourceName: dev.obsInputName) }
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .disabled(vm.obsSnapshot == nil)
-                                    }
-                                }
-                                .padding(8)
-                                .background(Color.black.opacity(0.15))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                        }
-                    }
-                    .frame(height: 120)
-                }
-            }
-            .padding(6)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var sourcePreviewPanel: some View {
-        GroupBox(vm.isArabic ? "معاينة مصدر OBS" : "OBS Source Preview") {
-            VStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.black.opacity(0.45))
-                        .frame(width: 220, height: 112)
-
-                    if let img = vm.previewImage {
-                        Image(nsImage: img)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 216, height: 108)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    } else {
-                        Text(vm.obsSnapshot == nil
-                             ? (vm.isArabic ? "OBS غير متصل" : "OBS Offline")
-                             : (vm.isArabic ? "اضغط تحديث لجلب إطار من OBS" : "Click Refresh for OBS frame"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(8)
-                    }
-                }
-
-                HStack {
-                    Text(vm.selectedPreviewSource)
+            if let qr = makeQrImage(text: vm.phoneSrtUrl) {
+                VStack(spacing: 4) {
+                    Image(nsImage: qr)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 112, height: 112)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text(vm.phoneSrtUrl)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button(vm.isLoadingPreview ? "…" : (vm.isArabic ? "تحديث" : "Refresh")) {
-                        Task { await vm.refreshSourcePreview() }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(vm.obsSnapshot == nil || vm.isLoadingPreview)
                 }
             }
-            .padding(6)
         }
-        .frame(width: 250)
+        .padding(10)
     }
 
     private var diagnosticsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(vm.isArabic ? "فحص النظام والشبكة الفعلي" : "Live System & Network Diagnostics")
+                Text(vm.isArabic ? "فحص الاستوديو والمنافذ الفعلي" : "Live Studio & Port Diagnostics")
                     .font(.headline)
                 Spacer()
                 Button(vm.isArabic ? "إعادة الفحص" : "Re-check") {
@@ -766,123 +779,55 @@ struct ContentView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 6) {
-                    diagRow(vm.isArabic ? "منفذ الاكتشاف UDP 9001" : "Discovery UDP 9001", vm.discoveryActive ? "Active" : "Blocked/In Use")
-                    diagRow(vm.isArabic ? "توفر منفذ SRT \(vm.srtPort)" : "SRT UDP Port \(vm.srtPort)", vm.udpPortAvailable ? "Available (or shared)" : "Busy (OBS Listening / Another App)")
+                    diagRow(vm.isArabic ? "منفذ الاكتشاف والنبض UDP 9001" : "Studio Hub UDP 9001", vm.discoveryActive ? "Active" : "Blocked/In Use")
+                    diagRow(vm.isArabic ? "تعارضات المنافذ والأجهزة" : "Slot Port/Device Conflicts", vm.conflicts.isEmpty ? "None" : "\(vm.conflicts.count) Conflict(s)")
                     diagRow(vm.isArabic ? "جدار حماية macOS" : "macOS Firewall", vm.firewallSummary.isEmpty ? "-" : vm.firewallSummary)
-                    if let obs = vm.obsSnapshot {
-                        diagRow("OBS Studio", "Connected (v\(obs.obsVersion))")
-                        diagRow(vm.isArabic ? "مشهد البث (Program)" : "Program Scene", obs.activeScene)
-                        diagRow(vm.isArabic ? "مشهد المعاينة (Preview)" : "Preview Scene", obs.previewScene ?? "Studio Mode Off")
-                        diagRow(vm.isArabic ? "حالة البث / التسجيل" : "Stream / Record", "\(obs.isStreaming ? "LIVE" : "Off") / \(obs.isRecording ? "REC" : "Off")")
-                        diagRow(ObsWebSocketClient.defaultInputName, obs.srtSourceConfigured ? "Configured" : "Not Added Yet")
+                    if let state = vm.studioState {
+                        diagRow("OBS Studio", "Connected (v\(state.snapshot.obsVersion))")
+                        diagRow("Program / Preview", "\(state.snapshot.activeScene) / \(state.snapshot.previewScene ?? "Off")")
+                        diagRow("Scenes / Transitions", "\(state.scenes.count) scenes / \(state.transitions.count) transitions")
                     } else {
-                        diagRow("OBS WebSocket (4455)", vm.isArabic ? "غير متصل — شغّل OBS وفعّل WebSocket" : "Not connected — open OBS & enable WebSocket")
+                        diagRow("OBS WebSocket (4455)", vm.lastObsError ?? "Disconnected")
                     }
                 }
                 .padding(6)
             }
 
-            if !vm.obsStatusMessage.isEmpty {
-                Text(vm.obsStatusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            ForEach(vm.conflicts) { conflict in
+                Text("⚠ \(conflict.message)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.red)
             }
         }
     }
 
     private var eventsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(vm.isArabic ? "سجل الأحداث المباشر" : "Live Studio Event Log")
+                Text(vm.isArabic ? "سجل أحداث الاستوديو" : "Studio Event Log")
                     .font(.headline)
                 Spacer()
-                Button(vm.isArabic ? "نسخ السجل" : "Copy") {
-                    vm.copyEventLog()
-                }
-                .buttonStyle(.bordered)
-                Button(vm.isArabic ? "مسح" : "Clear") {
-                    vm.clearEventLog()
-                }
-                .buttonStyle(.bordered)
+                Button(vm.isArabic ? "نسخ" : "Copy") { vm.copyEventLog() }.buttonStyle(.bordered)
+                Button(vm.isArabic ? "مسح" : "Clear") { vm.clearEventLog() }.buttonStyle(.bordered)
             }
-
             GroupBox {
-                if vm.eventLog.isEmpty {
-                    Text(vm.isArabic ? "لا توجد أحداث مسجلة بعد." : "No events logged yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 220, alignment: .center)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(vm.eventLog) { item in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text(formatEventTime(item.timestamp))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                    Text("[\(item.category)]")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(item.isError ? Color.red : Color.accentColor)
-                                    Text(item.message)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(item.isError ? Color.orange : Color.primary)
-                                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(vm.eventLog) { item in
+                            HStack(spacing: 8) {
+                                Text("[\(item.category)]")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(item.isError ? .red : .cyan)
+                                Text(item.message)
+                                    .font(.system(size: 11, design: .monospaced))
                             }
                         }
-                        .padding(6)
                     }
-                    .frame(height: 240)
+                    .padding(6)
                 }
+                .frame(height: 165)
             }
         }
-    }
-
-    private var guideView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(vm.isArabic ? "خطوات التشغيل خلال 30 ثانية بدون إنترنت (والتصوير بأكثر من كاميرا):" : "30-Second Offline & Multi-Cam Setup:")
-                .font(.headline)
-            Text(vm.isArabic
-                 ? "1. شغّل هوتسبوت من الآيفون أو الأندرويد على تردد 5 GHz (بدون الحاجة لبيانات/إنترنت) واربط الماك به.\n2. افتح OBS Studio وتأكد من تفعيل Tools ← WebSocket Server Settings (منفذ 4455).\n3. عند تشغيل التطبيق على الهاتف، سيظهر تلقائياً في قائمة (الأجهزة المتصلة فعلياً) مع جودة الشبكة ومؤشر Tally (أحمر عند ظهوره على البث Program، وأخضر في المعاينة Preview).\n4. لإضافة هاتف ثانٍ: اضغط (+كاميرا) لتخصيص منفذ 9002، أو اضغط (ربط بـ OBS) من بطاقة الهاتف مباشرة."
-                 : "1. Enable 5 GHz Hotspot on your phone (no internet required) and connect this Mac.\n2. Open OBS Studio and enable Tools → WebSocket Server Settings (port 4455).\n3. Launch OBS 4K Cam on each phone — it registers in Live Connected Devices and receives real OBS Tally (Red=PROGRAM, Green=PREVIEW).\n4. For a second camera, tap +Cam for port 9002 and click Upsert OBS on the device card.")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func tallyBadge(_ tally: TallyState) -> some View {
-        let color: Color = switch tally {
-        case .program: .red
-        case .preview: .green
-        case .none: .gray.opacity(0.4)
-        }
-        let text: String = switch tally {
-        case .program: "ON AIR"
-        case .preview: "PREVIEW"
-        case .none: "IDLE"
-        }
-        return Text(text)
-            .font(.system(size: 10, weight: .bold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(color)
-            .foregroundStyle(.white)
-            .clipShape(Capsule())
-    }
-
-    private func qualityColor(_ quality: String) -> Color {
-        switch quality.uppercased() {
-        case "EXCELLENT": return .green
-        case "GOOD": return .mint
-        case "FAIR": return .orange
-        case "POOR": return .red
-        default: return .gray
-        }
-    }
-
-    private func formatEventTime(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: date)
     }
 
     private func diagRow(_ title: String, _ value: String) -> some View {
@@ -892,24 +837,13 @@ struct ContentView: View {
             Text(value).font(.system(size: 12, design: .monospaced))
         }
     }
-
-    private func makeQrImage(text: String) -> NSImage? {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 6, y: 6))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: 112, height: 112))
-    }
 }
 
 @main
 struct ObsCamMacApp: App {
     var body: some Scene {
-        WindowGroup("OBS 4K Cam") {
+        WindowGroup("OBS 4K Cam v3.0 Studio") {
             ContentView()
         }
-        .windowResizability(.contentSize)
     }
 }

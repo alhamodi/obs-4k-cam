@@ -20,7 +20,9 @@ import java.util.Locale
 data class CompanionTallyReply(
   val tally: String,
   val obsStreaming: Boolean,
-  val obsRecording: Boolean
+  val obsRecording: Boolean,
+  val commandId: Int? = null,
+  val commandPayload: String? = null
 )
 
 data class DiscoveryResult(
@@ -188,12 +190,19 @@ object ObsDiscovery {
     mbps: Double,
     quality: String,
     rttMs: Int,
-    batteryPct: Int
+    batteryPct: Int,
+    tempC: Float = 0f,
+    audioDb: Int = -60,
+    audioMuted: Boolean = false,
+    codec: String = "HEVC"
   ): String {
     val cleanId = deviceId.replace("|", "-").ifBlank { "android-cam" }
     val cleanName = deviceName.replace("|", "-").ifBlank { "Android" }
     val cleanMbps = String.format(Locale.US, "%.2f", mbps.coerceAtLeast(0.0))
-    return "OBS4K_HEARTBEAT|$cleanId|$cleanName|$platform|$state|$srtPort|$resolution|$fps|$cleanMbps|$quality|$rttMs|${batteryPct.coerceIn(0, 100)}"
+    val cleanTemp = String.format(Locale.US, "%.1f", tempC.coerceAtLeast(0f))
+    val muteFlag = if (audioMuted) "1" else "0"
+    val cleanCodec = codec.replace("|", "-").ifBlank { "HEVC" }
+    return "OBS4K_HEARTBEAT|$cleanId|$cleanName|$platform|$state|$srtPort|$resolution|$fps|$cleanMbps|$quality|$rttMs|${batteryPct.coerceIn(0, 100)}|$cleanTemp|$audioDb|$muteFlag|$cleanCodec"
   }
 
   fun parseTallyReply(raw: String): CompanionTallyReply? {
@@ -203,10 +212,14 @@ object ObsDiscovery {
     if (parts.size < 4) return null
     val tally = parts[1].uppercase(Locale.US)
     if (tally != "NONE" && tally != "PREVIEW" && tally != "PROGRAM") return null
+    val cmdId = parts.getOrNull(4)?.toIntOrNull()
+    val cmdPayload = parts.getOrNull(5)?.takeIf { it.isNotBlank() }
     return CompanionTallyReply(
       tally = tally,
       obsStreaming = parts[2] == "1",
-      obsRecording = parts[3] == "1"
+      obsRecording = parts[3] == "1",
+      commandId = cmdId,
+      commandPayload = cmdPayload
     )
   }
 
@@ -221,7 +234,11 @@ object ObsDiscovery {
     mbps: Double,
     quality: String,
     rttMs: Int,
-    batteryPct: Int
+    batteryPct: Int,
+    tempC: Float = 0f,
+    audioDb: Int = -60,
+    audioMuted: Boolean = false,
+    codec: String = "HEVC"
   ): CompanionTallyReply? = withContext(Dispatchers.IO) {
     val targetIp = hostIp.trim()
     if (targetIp.isBlank()) return@withContext null
@@ -238,7 +255,11 @@ object ObsDiscovery {
           mbps = mbps,
           quality = quality,
           rttMs = rttMs,
-          batteryPct = batteryPct
+          batteryPct = batteryPct,
+          tempC = tempC,
+          audioDb = audioDb,
+          audioMuted = audioMuted,
+          codec = codec
         ).toByteArray(Charsets.UTF_8)
         val addr = InetAddress.getByName(targetIp)
         socket.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_UDP_PORT))

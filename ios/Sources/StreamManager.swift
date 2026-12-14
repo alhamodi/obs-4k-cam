@@ -51,6 +51,10 @@ final class StreamManager: ObservableObject {
     @Published var isError = false
     @Published var capabilityWarning: String? = nil
     @Published var tallyState: String = "NONE"
+    @Published var cameraOperatorName: String = UIDevice.current.name
+    @Published var lastRemoteCommandNotice: String? = nil
+
+    private var lastRemoteCommandId: Int = 0
 
     let mixer = MediaMixer()
     let previewView = MTHKView(frame: .zero)
@@ -108,7 +112,7 @@ final class StreamManager: ObservableObject {
                     continue
                 }
                 let devId = UIDevice.current.identifierForVendor?.uuidString.prefix(8).description ?? "ios-cam"
-                let devName = UIDevice.current.name
+                let devName = self.cameraOperatorName.isEmpty ? UIDevice.current.name : self.cameraOperatorName
                 let res = self.resolveSupportedResolution()
                 let fps = self.resolveSupportedFps(for: res)
                 let state = self.isStreaming ? "LIVE" : (self.isConnecting ? "CONNECTING" : "IDLE")
@@ -119,6 +123,7 @@ final class StreamManager: ObservableObject {
                 case .poor: "POOR"
                 case .offline: "OFFLINE"
                 }
+                let muted = self.isAudioMuted || !self.activeProfile.audioEnabled
                 let reply = await ObsDiscovery.sendCompanionHeartbeat(
                     hostIp: host,
                     deviceId: devId,
@@ -130,10 +135,80 @@ final class StreamManager: ObservableObject {
                     mbps: self.isStreaming ? self.lastMeasuredMbps : 0.0,
                     quality: qualityLabel,
                     rttMs: 0,
-                    batteryPct: self.batteryPercent
+                    batteryPct: self.batteryPercent,
+                    tempC: 0.0,
+                    audioDb: muted ? -60 : -18,
+                    audioMuted: muted,
+                    codec: self.activeProfile.codec.rawValue
                 )
                 self.tallyState = reply?.tally ?? "NONE"
+                if let cmdId = reply?.commandId,
+                   cmdId > self.lastRemoteCommandId,
+                   let cmdPayload = reply?.commandPayload {
+                    self.lastRemoteCommandId = cmdId
+                    await self.handleRemoteOperatorCommand(cmdPayload)
+                }
             }
+        }
+    }
+
+    private func handleRemoteOperatorCommand(_ payload: String) async {
+        let parts = payload.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let op = parts.first ?? ""
+        switch op {
+        case "RENAME":
+            let newName = payload.dropFirst("RENAME:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !newName.isEmpty {
+                cameraOperatorName = newName
+                activeProfile.name = newName
+                saveActiveProfileChanges()
+                lastRemoteCommandNotice = "Renamed → \(newName)"
+            }
+        case "SET_PORT":
+            if parts.count > 1, let newPort = Int(parts[1]), (1024...65535).contains(newPort) {
+                activeProfile.port = newPort
+                saveActiveProfileChanges()
+                lastRemoteCommandNotice = "Port → \(newPort)"
+            }
+        case "SET_MUTE":
+            let mute = parts.count > 1 && parts[1] == "1"
+            isAudioMuted = mute
+            await applyMuteState()
+            lastRemoteCommandNotice = mute ? "Remote Mute ON" : "Remote Mute OFF"
+        case "SET_VIDEO":
+            if parts.count >= 5 {
+                let res = StreamResolution(rawValue: parts[1]) ?? activeProfile.resolution
+                let fps = Int(parts[2]) ?? activeProfile.fps
+                let mbps = Int(parts[3]) ?? activeProfile.bitrateMbps
+                let codec = StreamCodecOption(rawValue: parts[4]) ?? activeProfile.codec
+                activeProfile.resolution = res
+                activeProfile.fps = fps
+                activeProfile.bitrateMbps = min(50, max(2, mbps))
+                activeProfile.codec = codec
+                saveActiveProfileChanges()
+                lastRemoteCommandNotice = "Video → \(res.rawValue)@\(fps)"
+                if !isStreaming {
+                    await configureCaptureSession()
+                }
+            }
+        case "START_STREAM":
+            if !isStreaming && !isConnecting {
+                lastRemoteCommandNotice = "Remote Start"
+                await startStreaming()
+            }
+        case "STOP_STREAM":
+            if isStreaming || isConnecting {
+                lastRemoteCommandNotice = "Remote Stop"
+                await stopStreaming(endReason: "Remote Director Stop")
+            }
+        case "RECONNECT":
+            lastRemoteCommandNotice = "Remote Reconnect"
+            if isStreaming || isConnecting {
+                await stopStreaming(endReason: "Remote Reconnect")
+            }
+            await startStreaming()
+        default:
+            break
         }
     }
 

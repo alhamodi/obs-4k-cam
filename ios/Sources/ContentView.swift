@@ -90,6 +90,13 @@ struct ContentView: View {
                 if isDimmed {
                     dimmerOverlay
                 }
+
+                if manager.tallyState == "PROGRAM" || manager.tallyState == "PREVIEW" {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(manager.tallyState == "PROGRAM" ? Color.red : Color.green, lineWidth: manager.tallyState == "PROGRAM" ? 5 : 4)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
             }
         }
         .statusBarHidden(true)
@@ -150,6 +157,11 @@ struct ContentView: View {
             Text("\(manager.telemetryLine) • Bat:\(manager.batteryPercent)%")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.65))
+            if let opNotice = manager.lastRemoteCommandNotice {
+                Text("\(manager.cameraOperatorName) • \(opNotice)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.cyan)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

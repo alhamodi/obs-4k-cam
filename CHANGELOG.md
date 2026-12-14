@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.0.0-studio] — 2026-12-14 (branch `v3.0-studio`)
+
+### Added
+- **Multi-Camera Production Control Center (macOS):**
+  - Expanded [`macos/`](macos/) to manage **4 to 8 simultaneous camera slots** (`CameraRegistry.swift`) with custom names, fixed slot IDs, dedicated SRT ports (`9000..9014`), rolling 60-sample SwiftUI `Charts` telemetry graphs, and live port/device conflict detection (`CameraRegistryValidator`).
+  - Added **Real Video Wall** (`2×2`, `3×3`, `Solo`) with **real video frames** via dual pipelines: `ObsLiveFrame` (`GetSourceScreenshot`) and `SrtVideoPreviewEngine` (`ffmpeg -hwaccel videotoolbox` MJPEG decoder with clean process teardown — zero static mock previews).
+  - Added **OBS Studio Director & Production Switcher** (`StudioViews.swift`, `ObsWebSocketClient.swift`): Studio Mode toggle, scene creation (`CAM 1`..`CAM N`), Preview/Program switching, Cut (`⌘↩`), Transition (`⌘T`), transition selector & duration, keyboard shortcuts (`⌘1`..`⌘8`), and OBS error reporting using OBS Studio as single source of truth.
+  - Added **Audio Control Panel**: per-camera Gain (`dB`), OBS & remote phone Mute, real-time dB meters, sustained silence **Audio Dropout** alerts, and A/V Sync Offset (`SetInputAudioSyncOffset` ms).
+- **Camera Operator Mode (Android & iOS):**
+  - Extended UDP `9001` protocol v3 (`OBS4K_HEARTBEAT` 16 fields with temp/audioDb/muted/codec + queued remote commands inside `OBS4K_TALLY`).
+  - Added remote Camera Operator execution on Android (`MainActivity.kt`) and iOS (`StreamManager.swift`) for `RENAME`, `SET_PORT`, `SET_MUTE`, `SET_VIDEO`, `START_STREAM`, `STOP_STREAM`, and `RECONNECT`, plus glowing full-screen Tally border on iOS (`ContentView.swift`).
+- **Benchmarks & Documentation:**
+  - Added `V3_ARCHITECTURE.md`, `V3_ROADMAP.md`, `MULTICAMERA_TEST_REPORT.md`, and executable `scripts/multicam_benchmark.sh` comparing 2/4/6/8 simultaneous SRT cameras.
+
 ## [2.0.0] — 2026-12-13
 
 ### Added

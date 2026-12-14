@@ -112,6 +112,64 @@ struct MacCompanionTests {
         check(snap.tally(forSourceName: "OBS 4K Cam - Pixel 8 Pro (SRT)") == .preview, "Preview Tally detected when enabled in preview scene")
         check(snap.tally(forSourceName: "Other Source") == .none, "Unlisted source returns NONE tally")
 
+        // 9. v3 Extended Heartbeat (16 fields) + Operator Remote Commands
+        let hbV3 = "OBS4K_HEARTBEAT|iphone15|iPhone 15|iOS|LIVE|9004|3840x2160|60|18.5|EXCELLENT|10|92|39.4|-18|0|HEVC"
+        let devV3 = HeartbeatProtocol.parseHeartbeat(hbV3, senderIP: "192.168.43.20")
+        check(devV3 != nil, "v3 extended 16-field heartbeat parsed")
+        check(devV3?.tempC == 39.4 && devV3?.audioDb == -18 && devV3?.audioMuted == false && devV3?.codec == "HEVC", "v3 extended telemetry fields decoded accurately")
+
+        let cmdPayload = RemoteCommandBuilder.setVideo(resolution: "4K", fps: 30, bitrateMbps: 16, codec: "HEVC")
+        let cmdTally = HeartbeatProtocol.formatTallyReply(tally: .preview, obsStreaming: true, obsRecording: false, commandId: 42, commandPayload: cmdPayload)
+        let parsedCmdTally = HeartbeatProtocol.parseTallyReply(cmdTally)
+        check(parsedCmdTally?.tally == .preview && parsedCmdTally?.commandId == 42 && parsedCmdTally?.commandPayload == cmdPayload, "v3 Tally + Remote Command round-trip")
+
+        let q = RemoteCommandQueue()
+        let queued = q.enqueue(deviceId: "iphone15", payload: RemoteCommandBuilder.rename("Main A"), now: now)
+        check(q.activeCommand(forDeviceId: "iphone15", now: now)?.id == queued.id, "RemoteCommandQueue returns active command within TTL")
+        check(q.activeCommand(forDeviceId: "iphone15", now: now.addingTimeInterval(20), ttlSeconds: 8.0) == nil, "RemoteCommandQueue expires stale commands cleanly")
+
+        // 10. Multi-Camera Registry (4–8 slots) & Conflict Detection
+        var slots = CameraRegistryEngine.defaultSlots(count: 4)
+        check(slots.count == 4 && slots[3].srtPort == 9006, "Default 4 camera slots initialized on ports 9000..9006")
+        slots = CameraRegistryEngine.addSlot(to: slots)
+        slots = CameraRegistryEngine.addSlot(to: slots)
+        slots = CameraRegistryEngine.addSlot(to: slots)
+        slots = CameraRegistryEngine.addSlot(to: slots)
+        check(slots.count == 8 && slots[7].srtPort == 9014, "Camera slots expand up to 8")
+        check(CameraRegistryEngine.addSlot(to: slots).count == 8, "Camera slots cap cleanly at 8")
+
+        if let devV3 {
+            let assignedIdx = CameraRegistryEngine.ingestHeartbeat(devV3, into: &slots, now: now)
+            check(assignedIdx == 2 && slots[2].assignedDeviceId == "iphone15", "Device with port 9004 auto-binds to CAM 3 slot")
+            _ = CameraRegistryEngine.expireStaleDevices(in: &slots, now: now.addingTimeInterval(20), timeoutSeconds: 10.0)
+            check(slots[2].device == nil && slots[2].assignedDeviceId == "iphone15", "Stale expiration clears live state while preserving slot identity")
+        }
+
+        var conflictSlots = CameraRegistryEngine.defaultSlots(count: 4)
+        conflictSlots[1].srtPort = 9000 // duplicate port with CAM 1
+        conflictSlots[2].srtPort = 80   // invalid privileged port
+        conflictSlots[0].assignedDeviceId = "same-phone"
+        conflictSlots[3].assignedDeviceId = "same-phone" // duplicate device binding
+        let conflicts = CameraRegistryValidator.detectConflicts(slots: conflictSlots)
+        check(conflicts.count == 3, "Conflict validator detects duplicate port, invalid port, and duplicate device")
+
+        // 11. Audio Dropout Detection
+        var audio = AudioChannelState(volumeDb: 0.0, isMuted: false, syncOffsetMs: 0, liveLevelDb: -60, lastAudibleAt: now.addingTimeInterval(-10))
+        check(audio.computeDropout(isLive: true, remoteMuted: false, now: now), "Audio dropout flagged after sustained silence while live & unmuted")
+        check(!audio.computeDropout(isLive: true, remoteMuted: true, now: now), "Audio dropout suppressed when remotely muted")
+        audio.liveLevelDb = -14
+        check(!audio.computeDropout(isLive: true, remoteMuted: false, now: now), "Audible audio resets dropout flag")
+
+        // 12. MJPEG Frame Scanner across split byte chunks
+        let fakeJpeg1 = Data([0xFF, 0xD8, 0x11, 0x22, 0xFF, 0xD9])
+        let fakeJpeg2 = Data([0xFF, 0xD8, 0x33, 0x44, 0x55, 0xFF, 0xD9])
+        var streamBuf = Data([0x00, 0xAA]) + fakeJpeg1 + fakeJpeg2.prefix(3)
+        let batch1 = JpegFrameScanner.extractJpegFrames(from: &streamBuf)
+        check(batch1.count == 1 && batch1[0] == fakeJpeg1, "MJPEG scanner strips leading garbage and extracts full JPEG 1")
+        streamBuf.append(fakeJpeg2.suffix(from: 3))
+        let batch2 = JpegFrameScanner.extractJpegFrames(from: &streamBuf)
+        check(batch2.count == 1 && batch2[0] == fakeJpeg2 && streamBuf.isEmpty, "MJPEG scanner extracts split JPEG 2 cleanly")
+
         if failures > 0 {
             fputs("MacCompanionTests FAILED with \(failures) failure(s)\n", stderr)
             exit(1)

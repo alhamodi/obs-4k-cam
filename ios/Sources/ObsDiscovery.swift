@@ -5,6 +5,8 @@ struct CompanionTallyReply: Sendable {
     let tally: String
     let obsStreaming: Bool
     let obsRecording: Bool
+    let commandId: Int?
+    let commandPayload: String?
 }
 
 struct DiscoveryResult: Sendable {
@@ -79,7 +81,11 @@ enum ObsDiscovery {
         mbps: Double,
         quality: String,
         rttMs: Int,
-        batteryPct: Int
+        batteryPct: Int,
+        tempC: Double = 0.0,
+        audioDb: Int = -60,
+        audioMuted: Bool = false,
+        codec: String = "HEVC"
     ) async -> CompanionTallyReply? {
         let trimmed = hostIp.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, (1...65535).contains(srtPort) else { return nil }
@@ -99,8 +105,9 @@ enum ObsDiscovery {
 
             let cleanId = deviceId.replacingOccurrences(of: "|", with: "-")
             let cleanName = deviceName.replacingOccurrences(of: "|", with: "-")
+            let cleanCodec = codec.replacingOccurrences(of: "|", with: "-")
             let packet = String(
-                format: "OBS4K_HEARTBEAT|%@|%@|iOS|%@|%d|%@|%d|%.2f|%@|%d|%d",
+                format: "OBS4K_HEARTBEAT|%@|%@|iOS|%@|%d|%@|%d|%.2f|%@|%d|%d|%.1f|%d|%d|%@",
                 cleanId.isEmpty ? "ios-cam" : cleanId,
                 cleanName.isEmpty ? "iPhone" : cleanName,
                 state,
@@ -110,7 +117,11 @@ enum ObsDiscovery {
                 max(0.0, mbps),
                 quality,
                 rttMs,
-                min(100, max(0, batteryPct))
+                min(100, max(0, batteryPct)),
+                max(0.0, tempC),
+                audioDb,
+                audioMuted ? 1 : 0,
+                cleanCodec.isEmpty ? "HEVC" : cleanCodec
             )
             let bytes = Array(packet.utf8)
             _ = bytes.withUnsafeBytes { raw in
@@ -121,7 +132,7 @@ enum ObsDiscovery {
                 }
             }
 
-            var buf = [UInt8](repeating: 0, count: 256)
+            var buf = [UInt8](repeating: 0, count: 512)
             var sender = sockaddr_in()
             var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             let n = withUnsafeMutablePointer(to: &sender) { ptr in
@@ -134,10 +145,14 @@ enum ObsDiscovery {
                 .split(separator: "|", omittingEmptySubsequences: false)
                 .map(String.init)
             guard parts.count >= 4, parts[0] == "OBS4K_TALLY" else { return nil }
+            let cmdId = parts.count >= 6 ? Int(parts[4]) : nil
+            let cmdPayload = (parts.count >= 6 && !parts[5].isEmpty) ? parts[5] : nil
             return CompanionTallyReply(
                 tally: parts[1],
                 obsStreaming: parts[2] == "1",
-                obsRecording: parts[3] == "1"
+                obsRecording: parts[3] == "1",
+                commandId: cmdId,
+                commandPayload: cmdPayload
             )
         }.value
     }
