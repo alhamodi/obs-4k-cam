@@ -216,12 +216,13 @@ object StreamConfigValidator {
   private val IPV4_REGEX = Regex(
     "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$"
   )
+  private val NUMERIC_HOST_REGEX = Regex("^[0-9.]+$")
   private val HOSTNAME_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$")
 
   fun isValidHost(host: String): Boolean {
     val trimmed = host.trim()
     if (trimmed.isEmpty()) return false
-    if (IPV4_REGEX.matches(trimmed)) return true
+    if (NUMERIC_HOST_REGEX.matches(trimmed)) return IPV4_REGEX.matches(trimmed)
     return HOSTNAME_REGEX.matches(trimmed) && !trimmed.contains("..")
   }
 

@@ -34,7 +34,20 @@ jobs:
       - name: Run Unit Tests & Android Lint
         run: |
           chmod +x gradlew
-          ./gradlew :obscam:testDebugUnitTest :obscam:lintDebug --no-daemon
+          set -o pipefail
+          if ! ./gradlew :obscam:testDebugUnitTest :obscam:lintDebug --no-daemon 2>&1 | tee /tmp/android-ci.log; then
+            python3 -c '
+          import re
+          lines = open("/tmp/android-ci.log", errors="replace").splitlines()
+          pat = re.compile(r"error:|e: |FAILED|FAILURE:|AssertionError|Lint found|Exception:|Error:", re.I)
+          hits = [l for l in lines if pat.search(l)][:25]
+          if not hits:
+              hits = lines[-20:]
+          for h in hits:
+              print("::error::" + h[:300])
+          '
+            exit 1
+          fi
 
       - name: Decode Optional Android Release Keystore
         id: keystore
@@ -88,7 +101,8 @@ jobs:
         run: |
           cd ios
           xcodegen generate
-          xcodebuild \
+          set -o pipefail
+          if ! xcodebuild \
             -project Obs4KCam.xcodeproj \
             -scheme Obs4KCam \
             -configuration Release \
@@ -97,7 +111,19 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY="" \
-            build
+            build 2>&1 | tee /tmp/ios-ci.log; then
+            python3 -c '
+          import re
+          lines = open("/tmp/ios-ci.log", errors="replace").splitlines()
+          pat = re.compile(r"error:|fatal error:|BUILD FAILED|Could not|No such", re.I)
+          hits = [l for l in lines if pat.search(l)][:25]
+          if not hits:
+              hits = lines[-20:]
+          for h in hits:
+              print("::error::" + h[:300])
+          '
+            exit 1
+          fi
           mkdir -p ../dist-ios
           printf '%s\n' \
             'OBS 4K Cam v3.2.0 - iOS Distribution Status' \
