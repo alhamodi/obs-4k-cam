@@ -38,12 +38,13 @@ jobs:
 
       - name: Decode Optional Android Release Keystore
         id: keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
-          echo "path=/tmp/release.keystore" >> "$GITHUB_OUTPUT"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+            echo "path=/tmp/release.keystore" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build Android APK & AAB
         env:
@@ -62,10 +63,10 @@ jobs:
           else
             # Release unsigned APKs are rejected by Android PackageInstaller; distribute installable debug-signed APK alongside AAB.
             cp obscam/build/outputs/apk/debug/obscam-debug.apk dist-android/OBS-4K-Cam-Android.apk
-            cat > dist-android/ANDROID_SIGNING_STATUS.txt <<'EOF'
-          STATUS: OBS-4K-Cam-Android.apk uses the standard Android debug signing key so it can be installed directly via APK sideload without failing PackageInstaller verification.
-          OBS-4K-Cam-Android.aab is unsigned until ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD GitHub Secrets are configured.
-          EOF
+            printf '%s\n' \
+              'STATUS: OBS-4K-Cam-Android.apk uses the standard Android debug signing key so it can be installed directly via APK sideload without failing PackageInstaller verification.' \
+              'OBS-4K-Cam-Android.aab is unsigned until ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD GitHub Secrets are configured.' \
+              > dist-android/ANDROID_SIGNING_STATUS.txt
           fi
           (cd dist-android && sha256sum * > SHA256SUMS-android.txt)
 
@@ -98,15 +99,15 @@ jobs:
             CODE_SIGNING_IDENTITY="" \
             build
           mkdir -p ../dist-ios
-          cat <<'EOF' > ../dist-ios/IOS_SIGNING_STATUS.txt
-          OBS 4K Cam v3.2.0 - iOS Distribution Status
-          -------------------------------------------
-          iOS native binary compiled & verified cleanly in Xcode, but an UNSIGNED IPA is NOT installable on standard consumer iOS devices and is therefore NOT attached as a Release IPA.
-          To obtain a consumer-installable signed IPA / TestFlight build:
-          1. Run `.github/workflows/ios-testflight.yml` after adding Apple Developer signing secrets (APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APP_STORE_CONNECT_API_KEY_JSON), OR
-          2. Open `ios/Obs4KCam.xcodeproj` in Xcode on a Mac and run directly to your iPhone with your Apple ID / Team.
-          Meanwhile, any iPhone can connect immediately with zero installation by scanning the macOS QR Code in Safari (Instant Web Camera PWA via WebRTC).
-          EOF
+          printf '%s\n' \
+            'OBS 4K Cam v3.2.0 - iOS Distribution Status' \
+            '-------------------------------------------' \
+            'iOS native binary compiled & verified cleanly in Xcode, but an UNSIGNED IPA is NOT installable on standard consumer iOS devices and is therefore NOT attached as a Release IPA.' \
+            'To obtain a consumer-installable signed IPA / TestFlight build:' \
+            '1. Run .github/workflows/ios-testflight.yml after adding Apple Developer signing secrets (APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APP_STORE_CONNECT_API_KEY_JSON), OR' \
+            '2. Open ios/Obs4KCam.xcodeproj in Xcode on a Mac and run directly to your iPhone with your Apple ID / Team.' \
+            'Meanwhile, any iPhone can connect immediately with zero installation by scanning the macOS QR Code in Safari (Instant Web Camera PWA via WebRTC).' \
+            > ../dist-ios/IOS_SIGNING_STATUS.txt
           (cd ../dist-ios && shasum -a 256 * > SHA256SUMS-ios.txt)
 
       - name: Upload iOS Build Status Artifact

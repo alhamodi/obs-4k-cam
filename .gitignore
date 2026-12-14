@@ -12,3 +12,6 @@ ios/build/
 macos/build/
 *.apk
 *.ipa
+
+__pycache__/
+*.pyc

@@ -26,10 +26,16 @@ jobs:
         run: |
           if [ -z "$APPLE_CERTIFICATE_P12_BASE64" ] || [ -z "$APPLE_PROVISIONING_PROFILE_BASE64" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "has_asc_key=false" >> "$GITHUB_OUTPUT"
             echo "BLOCKED: Apple Developer Distribution certificate (APPLE_CERTIFICATE_P12_BASE64) or Provisioning Profile (APPLE_PROVISIONING_PROFILE_BASE64) GitHub Secrets are not configured."
             exit 0
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$APP_STORE_CONNECT_API_KEY_JSON" ]; then
+            echo "has_asc_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_asc_key=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install XcodeGen
         if: steps.check_secrets.outputs.ready == 'true'
@@ -77,25 +83,17 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
 
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>teamID</key>
-            <string>$TEAM_ID</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>com.obscam.srt4k</key>
-              <string>$PROFILE_NAME</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
+          python3 -c '
+          import os, plistlib
+          p = {
+              "method": "app-store-connect",
+              "teamID": os.environ["TEAM_ID"],
+              "signingStyle": "manual",
+              "provisioningProfiles": {"com.obscam.srt4k": os.environ["PROFILE_NAME"]},
+          }
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ExportOptions.plist"), "wb") as f:
+              plistlib.dump(p, f)
+          '
 
           mkdir -p "$RUNNER_TEMP/export"
           xcodebuild -exportArchive \
@@ -116,7 +114,7 @@ jobs:
           path: dist-ios-signed/*
 
       - name: Upload to TestFlight (Optional when API key secret present)
-        if: steps.check_secrets.outputs.ready == 'true' && secrets.APP_STORE_CONNECT_API_KEY_JSON != ''
+        if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_asc_key == 'true'
         env:
           APP_STORE_CONNECT_API_KEY_JSON: ${{ secrets.APP_STORE_CONNECT_API_KEY_JSON }}
         run: |
@@ -138,15 +136,15 @@ jobs:
         if: steps.check_secrets.outputs.ready != 'true'
         run: |
           mkdir -p dist-ios-status
-          cat > dist-ios-status/IOS_TESTFLIGHT_STATUS.txt <<'EOF'
-          STATUS: BLOCKED (Apple Developer signing credentials missing)
-          To produce a signed TestFlight/App Store OBS-4K-Cam-iOS.ipa, add these GitHub Repository Secrets:
-          - APPLE_CERTIFICATE_P12_BASE64
-          - APPLE_CERTIFICATE_PASSWORD
-          - APPLE_PROVISIONING_PROFILE_BASE64
-          - APP_STORE_CONNECT_API_KEY_JSON (optional for automatic TestFlight upload)
-          Meanwhile, iPhone users can scan the OBS 4K Cam QR code using Safari / PWA without installing an IPA.
-          EOF
+          printf '%s\n' \
+            'STATUS: BLOCKED (Apple Developer signing credentials missing)' \
+            'To produce a signed TestFlight/App Store OBS-4K-Cam-iOS.ipa, add these GitHub Repository Secrets:' \
+            '- APPLE_CERTIFICATE_P12_BASE64' \
+            '- APPLE_CERTIFICATE_PASSWORD' \
+            '- APPLE_PROVISIONING_PROFILE_BASE64' \
+            '- APP_STORE_CONNECT_API_KEY_JSON (optional for automatic TestFlight upload)' \
+            'Meanwhile, iPhone users can scan the OBS 4K Cam QR code using Safari / PWA without installing an IPA.' \
+            > dist-ios-status/IOS_TESTFLIGHT_STATUS.txt
           cat dist-ios-status/IOS_TESTFLIGHT_STATUS.txt
 
       - name: Upload Signing Status Note
