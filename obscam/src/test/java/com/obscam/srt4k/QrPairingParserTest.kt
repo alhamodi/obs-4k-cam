@@ -43,6 +43,19 @@ class QrPairingParserTest {
   }
 
   @Test
+  fun parsesDirectSrtUrlAndRailwayHttpsUrlCleanly() {
+    val srtParsed = QrPairingParser.parse("srt://10.0.1.183:9002?mode=caller&latency=50000")
+    assertNotNull(srtParsed)
+    assertEquals("10.0.1.183", srtParsed?.host)
+    assertEquals(9002, srtParsed?.port)
+
+    val railwayParsed = QrPairingParser.parse("https://obs4k-signaling-production.up.railway.app/pair/TOK_LIVE_1")
+    assertNotNull(railwayParsed)
+    assertEquals("TOK_LIVE_1", railwayParsed?.token)
+    assertEquals("https://obs4k-signaling-production.up.railway.app", railwayParsed?.signalBaseUrl)
+  }
+
+  @Test
   fun rejectsInvalidOrEmptyAndDropsOutOfRangePort() {
     assertNull(QrPairingParser.parse(""))
     assertNull(QrPairingParser.parse("not-a-valid-uri-at-all"))

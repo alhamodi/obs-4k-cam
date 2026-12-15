@@ -304,6 +304,12 @@ object QrPairingParser {
     val scheme = uri.scheme?.lowercase() ?: return null
     val params = parseQuery(uri.rawQuery)
 
+    if (scheme == "srt") {
+      val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+      val port = uri.port.takeIf { it in 1..65535 }
+      return QrPairingPayload(host, port, null, null, null)
+    }
+
     if (scheme == "obs4kcam") {
       val host = params["host"]?.takeIf { it.isNotBlank() }
       val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
@@ -326,7 +332,9 @@ object QrPairingParser {
       val host = params["host"]?.takeIf { it.isNotBlank() }
       val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
       val name = params["name"]?.takeIf { it.isNotBlank() }
-      val signal = params["signal"]?.takeIf { it.isNotBlank() }
+      val explicitSignal = params["signal"]?.takeIf { it.isNotBlank() }
+      val defaultSignal = if (token != null && !uri.authority.isNullOrBlank()) "${scheme}://${uri.authority}" else null
+      val signal = explicitSignal ?: defaultSignal
       if (token == null && host == null) return null
       return QrPairingPayload(host, port, name, token, signal)
     }

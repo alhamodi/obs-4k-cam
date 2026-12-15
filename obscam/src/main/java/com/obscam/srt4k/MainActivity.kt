@@ -45,6 +45,8 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.obscam.srt4k.audio.AudioLevelTester
 import com.obscam.srt4k.camera.CapabilityInspector
 import com.obscam.srt4k.data.ProfileRepository
@@ -96,6 +98,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
   private lateinit var btnAlertAction: Button
 
   private lateinit var btnStream: Button
+  private lateinit var btnScanQr: ImageButton
   private lateinit var btnDiscover: ImageButton
   private lateinit var btnSwitchCam: ImageButton
   private lateinit var btnProCamera: ImageButton
@@ -180,6 +183,38 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
   private var lastRemoteCommandId = 0
   private var lastQualityForHeartbeat = ConnectionQuality.OFFLINE
   private var lastRttMsForHeartbeat = 0
+
+  private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+    if (surfaceReady && !srtCamera2.isOnPreview) {
+      startSafePreview()
+    }
+    val raw = result.contents?.trim().orEmpty()
+    if (raw.isNotEmpty()) {
+      if (!applyPairingUrl(raw, autoStart = true)) {
+        Toast.makeText(this, "Invalid OBS 4K Cam QR code", Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
+  private fun launchQrScanner() {
+    if (!hasCameraPermission()) {
+      requestNeededPermissions()
+      return
+    }
+    if (srtCamera2.isStreaming) {
+      stopStreaming("Stopped to scan QR")
+    }
+    if (srtCamera2.isOnPreview) {
+      runCatching { srtCamera2.stopPreview() }
+    }
+    val opts = ScanOptions().apply {
+      setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+      setPrompt("وجّه الكاميرا نحو رمز QR من OBS 4K Cam")
+      setBeepEnabled(true)
+      setOrientationLocked(false)
+    }
+    qrScanLauncher.launch(opts)
+  }
 
   private enum class StatusTone { IDLE, CONNECTING, LIVE, ERROR }
 
@@ -299,6 +334,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     btnAlertAction = findViewById(R.id.btnAlertAction)
 
     btnStream = findViewById(R.id.btnStream)
+    btnScanQr = findViewById(R.id.btnScanQr)
     btnDiscover = findViewById(R.id.btnDiscover)
     btnSwitchCam = findViewById(R.id.btnSwitchCam)
     btnProCamera = findViewById(R.id.btnProCamera)
@@ -418,6 +454,14 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
       } else {
         startStreamingFlow()
       }
+    }
+
+    btnScanQr.setOnClickListener {
+      launchQrScanner()
+    }
+    btnScanQr.setOnLongClickListener {
+      showPairLinkDialog()
+      true
     }
 
     btnDiscover.setOnClickListener {
@@ -1432,7 +1476,7 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     return applyPairingUrl(rawUrl)
   }
 
-  private fun applyPairingUrl(rawUrl: String): Boolean {
+  private fun applyPairingUrl(rawUrl: String, autoStart: Boolean = false): Boolean {
     val parsed = QrPairingParser.parse(rawUrl) ?: return false
     val nextHost = parsed.host?.takeIf { it.isNotBlank() } ?: activeProfile.hostIp
     val nextPort = parsed.port ?: activeProfile.port
@@ -1446,12 +1490,53 @@ class MainActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback
     loadProfileIntoUi(activeProfile)
     editHostIp.setText(activeProfile.hostIp)
     editPort.setText(activeProfile.port.toString())
+
+    if (parsed.host == null && parsed.token != null && parsed.signalBaseUrl != null) {
+      updateStatus(StatusTone.CONNECTING, "Resolving QR studio session…")
+      lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val resolved = runCatching {
+          val url = java.net.URL("${parsed.signalBaseUrl.trimEnd('/')}/api/pair-info/${parsed.token}")
+          val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 5000
+          }
+          if (conn.responseCode == 200) {
+            val txt = conn.inputStream.bufferedReader().readText()
+            org.json.JSONObject(txt)
+          } else null
+        }.getOrNull()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+          val sHost = resolved?.optString("srtHost").orEmpty().takeIf { it.isNotBlank() }
+          val sPort = resolved?.optInt("srtPort", activeProfile.port)?.takeIf { it in 1..65535 } ?: activeProfile.port
+          val sName = resolved?.optString("cameraName").orEmpty().takeIf { it.isNotBlank() } ?: activeProfile.name
+          if (sHost != null) {
+            activeProfile = activeProfile.copy(name = sName, hostIp = sHost, port = sPort)
+            repo.upsertProfile(activeProfile)
+            loadProfileIntoUi(activeProfile)
+            editHostIp.setText(sHost)
+            editPort.setText(sPort.toString())
+            updateStatus(StatusTone.IDLE, getString(R.string.status_found_obs, sName, "$sHost:$sPort"))
+            Toast.makeText(this@MainActivity, "QR Paired: $sName ($sHost:$sPort)", Toast.LENGTH_SHORT).show()
+            if (autoStart && !srtCamera2.isStreaming) {
+              openGlView.postDelayed({ if (!srtCamera2.isStreaming) startStreamingFlow() }, 350L)
+            }
+          } else {
+            runAutoDiscovery(autoStart = autoStart)
+          }
+        }
+      }
+      return true
+    }
+
     if (nextHost.isNotBlank()) {
       updateStatus(StatusTone.IDLE, getString(R.string.status_found_obs, nextName, "$nextHost:$nextPort"))
       Toast.makeText(this, "QR paired: $nextName ($nextHost:$nextPort)", Toast.LENGTH_LONG).show()
+      if (autoStart && !srtCamera2.isStreaming) {
+        openGlView.postDelayed({ if (!srtCamera2.isStreaming) startStreamingFlow() }, 350L)
+      }
     } else {
       Toast.makeText(this, "QR token detected ($nextPort) — discovering Mac IP...", Toast.LENGTH_SHORT).show()
-      runAutoDiscovery(autoStart = false)
+      runAutoDiscovery(autoStart = autoStart)
     }
     return true
   }

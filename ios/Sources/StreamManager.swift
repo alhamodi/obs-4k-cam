@@ -566,13 +566,47 @@ final class StreamManager: ObservableObject {
             statusMessage = isArabic
                 ? "تم الربط عبر QR: \(cameraOperatorName) (\(activeProfile.hostIp):\(activeProfile.port))"
                 : "QR Paired: \(cameraOperatorName) (\(activeProfile.hostIp):\(activeProfile.port))"
+            if !isStreaming {
+                startStreaming()
+            }
+        } else if let tok = parsed.token, let sig = parsed.signalBaseUrl {
+            statusMessage = isArabic ? "جاري جلب إعدادات QR من السحابة…" : "Resolving Cloud QR session…"
+            Task {
+                await resolveCloudQrAndStart(token: tok, signalBaseUrl: sig)
+            }
         } else {
             statusMessage = isArabic
                 ? "تم مسح رمز QR — جاري البحث عن الماك…"
                 : "QR scanned — discovering Mac…"
-            Task { await discoverObs(autoStart: false) }
+            Task { await discoverObs(autoStart: true) }
         }
         return true
+    }
+
+    private func resolveCloudQrAndStart(token: String, signalBaseUrl: String) async {
+        let trimmed = signalBaseUrl.hasSuffix("/") ? String(signalBaseUrl.dropLast()) : signalBaseUrl
+        if let url = URL(string: "\(trimmed)/api/pair-info/\(token)"),
+           let (data, resp) = try? await URLSession.shared.data(from: url),
+           let http = resp as? HTTPURLResponse, http.statusCode == 200,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let sHost = obj["srtHost"] as? String ?? ""
+            let sPort = obj["srtPort"] as? Int ?? activeProfile.port
+            let sName = obj["cameraName"] as? String ?? cameraOperatorName
+            if !sHost.isEmpty {
+                activeProfile.hostIp = sHost
+                activeProfile.port = sPort
+                cameraOperatorName = sName
+                saveActiveProfileChanges()
+                statusMessage = isArabic
+                    ? "تم الربط عبر QR: \(sName) (\(sHost):\(sPort))"
+                    : "QR Paired: \(sName) (\(sHost):\(sPort))"
+                if !isStreaming {
+                    startStreaming()
+                }
+                return
+            }
+        }
+        await discoverObs(autoStart: true)
     }
 
     func discoverObs(autoStart: Bool) async {

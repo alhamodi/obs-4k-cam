@@ -212,6 +212,11 @@ enum QrPairingParser {
             uniquingKeysWith: { first, _ in first }
         )
         let scheme = comps.scheme?.lowercased()
+        if scheme == "srt" {
+            guard let host = comps.host, !host.isEmpty else { return nil }
+            let port = comps.port.flatMap { (1...65535).contains($0) ? $0 : nil }
+            return QrPairingPayload(host: host, port: port, cameraName: nil, token: nil, signalBaseUrl: nil)
+        }
         if scheme == "obs4kcam" {
             let host = items["host"].flatMap { $0.isEmpty ? nil : $0 }
             let port = items["port"].flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
@@ -232,7 +237,9 @@ enum QrPairingParser {
             let host = items["host"].flatMap { $0.isEmpty ? nil : $0 }
             let port = items["port"].flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
             let name = items["name"].flatMap { $0.isEmpty ? nil : $0 }
-            let signal = items["signal"].flatMap { $0.isEmpty ? nil : $0 }
+            let explicitSignal = items["signal"].flatMap { $0.isEmpty ? nil : $0 }
+            let defaultSignal = (token != nil && comps.host != nil) ? "\(scheme ?? "https")://\(comps.host!)\(comps.port.map { ":\($0)" } ?? "")" : nil
+            let signal = explicitSignal ?? defaultSignal
             guard token != nil || host != nil else { return nil }
             return QrPairingPayload(host: host, port: port, cameraName: name, token: token, signalBaseUrl: signal)
         }
