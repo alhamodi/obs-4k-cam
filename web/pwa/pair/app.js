@@ -52,6 +52,7 @@
   let userStopped = false;
   let reconnectAttempt = 0;
   let reconnectTimer = null;
+  let wsPingTimer = null;
   let statsTimer = null;
   let meterTimer = null;
   let ttlTimer = null;
@@ -366,12 +367,23 @@
 
     ws.onopen = () => {
       reconnectAttempt = 0;
+      clearInterval(wsPingTimer);
+      wsPingTimer = setInterval(() => {
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+        }
+      }, 15000);
       setStatus('SIGNALING', 'ok');
     };
 
     ws.onmessage = async (ev) => {
       const msg = JSON.parse(ev.data);
+      if (msg.type === 'pong') return;
       if (msg.type === 'peer-joined' && msg.peerId) {
+        const cur = peers.get(msg.peerId);
+        if (cur && (cur.connectionState === 'connected' || cur.connectionState === 'connecting' || cur.iceConnectionState === 'connected')) {
+          return;
+        }
         await createOfferForPeer(msg.peerId, msg.iceServers);
       } else if (msg.type === 'answer' && msg.fromPeerId) {
         const pc = peers.get(msg.fromPeerId);
@@ -387,6 +399,8 @@
     };
 
     ws.onclose = (ev) => {
+      clearInterval(wsPingTimer);
+      wsPingTimer = null;
       if (ev.code === 4003 || ev.code === 4009) {
         stopEverything(ev.reason || 'Session closed by studio');
         return;
@@ -395,13 +409,51 @@
     };
   }
 
+  function applySenderTuning(pc, peerId) {
+    try {
+      const [reqW] = resSelect.value.split('x').map(Number);
+      const isWallPreview = peerId.startsWith('wall-');
+      const targetObsBitrate = reqW >= 3840 ? 8_000_000 : (reqW >= 1920 ? 4_500_000 : 2_500_000);
+
+      for (const t of pc.getTransceivers()) {
+        if (t.sender?.track?.kind === 'video' && typeof t.setCodecPreferences === 'function' && RTCRtpReceiver.getCapabilities) {
+          const caps = RTCRtpReceiver.getCapabilities('video')?.codecs || [];
+          const h264 = caps.filter((c) => (c.mimeType || '').toLowerCase() === 'video/h264');
+          const rest = caps.filter((c) => (c.mimeType || '').toLowerCase() !== 'video/h264');
+          if (h264.length) t.setCodecPreferences([...h264, ...rest]);
+        }
+      }
+
+      for (const sender of pc.getSenders()) {
+        if (sender.track?.kind !== 'video' || typeof sender.getParameters !== 'function') continue;
+        const params = sender.getParameters() || {};
+        if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+        if (isWallPreview) {
+          params.encodings[0].scaleResolutionDownBy = 2.5;
+          params.encodings[0].maxBitrate = 800_000;
+          params.encodings[0].maxFramerate = 15;
+          params.degradationPreference = 'maintain-framerate';
+        } else {
+          params.encodings[0].scaleResolutionDownBy = 1.0;
+          params.encodings[0].maxBitrate = targetObsBitrate;
+          params.degradationPreference = 'maintain-framerate';
+        }
+        sender.setParameters(params).catch(() => {});
+      }
+    } catch {}
+  }
+
   async function createOfferForPeer(peerId, inlineIce) {
     closePeer(peerId);
     const iceServers = inlineIce || await fetchIceServers();
     const pc = new RTCPeerConnection({ iceServers });
     peers.set(peerId, pc);
     const activeStream = txStream || rawStream;
-    activeStream.getTracks().forEach((track) => pc.addTrack(track, activeStream));
+    activeStream.getTracks().forEach((track) => {
+      if (track.kind === 'video') track.contentHint = 'motion';
+      pc.addTrack(track, activeStream);
+    });
+    applySenderTuning(pc, peerId);
 
     pc.onicecandidate = (e) => {
       if (e.candidate && ws?.readyState === WebSocket.OPEN) {
@@ -513,6 +565,8 @@
     mediaConfirmed = false;
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+    clearInterval(wsPingTimer);
+    wsPingTimer = null;
     clearInterval(statsTimer);
     clearInterval(meterTimer);
     releaseWakeLock();

@@ -157,6 +157,10 @@ def main():
         pj2 = ws_recv(p_sock, p_box)[1]["peerId"]
         assert {pj1, pj2} == {"wall-cam-1", "obs-cam-1"}
 
+        ws_send(p_sock, {"type": "ping", "ts": 12345})
+        pg_kind, pg_msg = ws_recv(p_sock, p_box)
+        assert pg_kind == "TEXT" and pg_msg["type"] == "pong"
+
         pj_kind, pj_obs = ws_recv(o_sock, o_box)
         assert pj_kind == "TEXT" and pj_obs["type"] == "peer-joined" and pj_obs["role"] == "phone"
         ws_send(p_sock, {"type": "offer", "toPeerId": "obs-cam-1", "sdp": {"type": "offer", "sdp": "v=0"}})

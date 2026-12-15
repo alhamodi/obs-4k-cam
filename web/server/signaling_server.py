@@ -659,6 +659,10 @@ def make_handler(hub: SignalingHubState):
                         except Exception:
                             continue
 
+                        if msg.get("type") == "ping":
+                            send_ws_json(conn, write_lock, {"type": "pong", "ts": int(time.time() * 1000)})
+                            continue
+
                         with hub.lock:
                             if role == "phone":
                                 if msg.get("type") == "live-state" and msg.get("state") in ("connecting", "live", "reconnecting"):

@@ -34,6 +34,7 @@
 
     let pc = null;
     let ws = null;
+    let wsPingTimer = null;
     let prevBytes = 0;
     let terminalClosed = false;
 
@@ -65,17 +66,32 @@
       ws = new WebSocket(`${wsProto}${location.host}/ws/signal?token=${encodeURIComponent(token)}&role=${encodeURIComponent(role)}&peerId=${encodeURIComponent(peerId)}`);
       let welcomeIce = null;
 
+      ws.onopen = () => {
+        clearInterval(wsPingTimer);
+        wsPingTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          }
+        }, 15000);
+      };
+
       ws.onmessage = async (ev) => {
         const msg = JSON.parse(ev.data);
+        if (msg.type === 'pong') return;
         if (msg.type === 'welcome') {
           welcomeIce = msg.iceServers || null;
-          waitLabel.textContent = msg.phoneOnline ? 'Negotiating WebRTC video…' : 'QR Ready — waiting for phone to tap START CAMERA';
+          if (!pc || pc.connectionState !== 'connected') {
+            waitLabel.textContent = msg.phoneOnline ? 'Negotiating WebRTC video…' : 'QR Ready — waiting for phone to tap START CAMERA';
+          }
         } else if (msg.type === 'offer') {
           if (pc) pc.close();
           prevBytes = 0;
           const iceServers = await fetchIceServers(welcomeIce);
           pc = new RTCPeerConnection({ iceServers });
           pc.ontrack = (e) => {
+            try {
+              if (e.receiver && 'playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0.05;
+            } catch {}
             if (e.streams && e.streams[0]) {
               videoEl.srcObject = e.streams[0];
               videoEl.play().catch(() => {});
@@ -102,6 +118,9 @@
         } else if (msg.type === 'ice-candidate' && msg.candidate && pc) {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
         } else if (msg.type === 'peer-left') {
+          if (pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected')) {
+            return;
+          }
           waitingBox.classList.remove('hidden');
           waitLabel.textContent = 'Camera disconnected';
           videoEl.srcObject = null;
@@ -131,6 +150,8 @@
       };
 
       ws.onclose = (ev) => {
+        clearInterval(wsPingTimer);
+        wsPingTimer = null;
         if (terminalClosed || ev.code === 4003 || ev.code === 4009) {
           waitingBox.classList.remove('hidden');
           if (ev.reason) waitLabel.textContent = ev.reason;
